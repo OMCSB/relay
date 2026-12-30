@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { allowRule, initialState, reduce } from '../src/chat/events.ts';
+import type { ChatState } from '../src/chat/events.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SETTINGS_PATH = '/home/u/.claude/settings.json';
+
+function loadFixture(name: string): unknown[] {
+  const raw = readFileSync(join(here, 'fixtures', 'chat', `${name}.jsonl`), 'utf8');
+  return raw
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line));
+}
+
+function foldFixture(name: string): { state: ChatState; events: unknown[] } {
+  const events = loadFixture(name);
+  let state = initialState();
+  events.forEach((event, index) => {
+    state = reduce(state, event, (index + 1) * 100, SETTINGS_PATH);
+  });
+  return { state, events };
+}
+
+test('basic fixture reduces init, tool call, text reply, and result', () => {
+  const { state } = foldFixture('basic');
+  assert.equal(state.status, 'ready');
+  assert.equal(state.sessionId, '1a53d70d-186d-4644-a98e-4e2dd545f781');
+  assert.equal(state.model, 'claude-haiku-5-5');
+
+  const toolRows = Object.values(state.tools);
+  assert.equal(toolRows.length, 1);
+  assert.equal(toolRows[0].name, 'Bash');
+  assert.equal(toolRows[0].state, 'done');
+  assert.equal(toolRows[0].summary, 'echo hi');
+  assert.equal(toolRows[0].output, 'hi');
+
+  const textItems = state.items.filter((item) => item.kind === 'text');
+  assert.equal(textItems.at(-1)?.text, '`echo hi` printed `hi`.\n\nDONE');
+});
+
+test('subagent fixture tracks agent and attaches parent_tool_use_id to child tools', () => {
+  const { state, events } = foldFixture('subagent');
+  assert.equal(state.status, 'ready');
+  assert.equal(state.agents.length, 1);
+  assert.equal(state.agents[0].role, 'general-purpose');
+  assert.equal(state.agents[0].state, 'done');
+
+  const childToolIds = new Set<string>();
+  for (const event of events) {
+    if (
+      event !== null &&
+      typeof event === 'object' &&
+      'type' in event &&
+      event.type === 'assistant' &&
+      'parent_tool_use_id' in event &&
+      typeof event.parent_tool_use_id === 'string' &&
+      'message' in event &&
+      event.message !== null &&
+      typeof event.message === 'object' &&
+      'content' in event.message &&
+      Array.isArray(event.message.content)
+    ) {
+      for (const block of event.message.content) {
+        if (
+          block !== null &&
+          typeof block === 'object' &&
+          'type' in block &&
+          block.type === 'tool_use' &&
+          'id' in block &&
+          typeof block.id === 'string'
+        ) {
+          childToolIds.add(block.id);
+        }
+      }
+    }
+  }
+
+  assert.ok(childToolIds.size > 0);
+  for (const id of childToolIds) {
+    assert.equal(state.tools[id]?.parent, state.agents[0].id);
+  }
+});
+
+test('denied fixture marks tool denied, records denial rule, and emits notice', () => {
+  const { state } = foldFixture('denied');
+  assert.equal(state.status, 'ready');
+
+  const toolRows = Object.values(state.tools);
+  assert.equal(toolRows.length, 1);
+  assert.equal(toolRows[0].name, 'Bash');
+  assert.equal(toolRows[0].state, 'denied');
+
+  assert.deepEqual(state.denials[0], { tool: 'Bash', rule: 'Bash(touch x)' });
+
+  const notice = state.items.find((item) => item.kind === 'notice');
+  assert.ok(notice);
+  assert.ok(notice.text.includes('Bash(touch x)'));
+  assert.ok(notice.text.includes(SETTINGS_PATH));
+});
+
+test('allowRule formats Bash commands and returns bare name for other tools', () => {
+  assert.equal(allowRule('Bash', { command: 'npm install p-retry' }), 'Bash(npm install p-retry)');
+  assert.equal(allowRule('Edit', { file_path: 'a' }), 'Edit');
+  assert.equal(allowRule('Bash', null), 'Bash');
+});
+
+test('garbage and unknown events only update lastEventMs', () => {
+  const base = initialState();
+  assert.deepEqual(reduce(base, 'not an object', 0, SETTINGS_PATH), { ...base, lastEventMs: 0 });
+  assert.deepEqual(reduce(base, { type: 'unknown' }, 0, SETTINGS_PATH), { ...base, lastEventMs: 0 });
+  assert.deepEqual(reduce(base, null, 42, SETTINGS_PATH), { ...base, lastEventMs: 42 });
+});
