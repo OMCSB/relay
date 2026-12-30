@@ -1,0 +1,107 @@
+process.env.TZ = 'UTC';
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Account } from '../src/config.ts';
+import { collectUsage, readClaudeUsage, readCodexUsage, renderUsage } from '../src/usage.ts';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
+const claude: Account = { provider: 'claude', name: 'personal', dir: '/unused' };
+const codex = (dir: string): Account => ({ provider: 'codex', name: 'personal', dir });
+
+function claudeHome(text: string): string {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'usage'));
+  fs.writeFileSync(path.join(home, 'usage', 'personal.json'), text);
+  return home;
+}
+
+const cache = JSON.stringify({
+  at: 1798616349,
+  rl: {
+    five_hour: { used_percentage: 39, resets_at: 1798620600 },
+    seven_day: { used_percentage: 88, resets_at: 1799067600 },
+  },
+});
+
+test('reads the Claude cache', () => {
+  const row = readClaudeUsage(claudeHome(cache), claude);
+  assert.equal(row.id, 'claude/personal');
+  assert.equal(row.short?.pct, 39);
+  assert.equal(row.long?.resetsAt, 1799067600);
+  assert.equal(row.at, 1798616349);
+});
+
+test('missing Claude cache gives an empty row', () => {
+  assert.deepEqual(readClaudeUsage(tmp(), claude), { id: 'claude/personal' });
+});
+
+test('corrupt Claude cache gives an empty row', () => {
+  for (const text of ['{bad', 'null', '{"at":1,"rl":null}']) {
+    assert.deepEqual(readClaudeUsage(claudeHome(text), claude), { id: 'claude/personal' });
+  }
+});
+
+test('reads the latest valid Codex rate_limits and skips a partial last line', () => {
+  const dir = tmp();
+  const day = path.join(dir, 'sessions', '2026', '12', '30');
+  fs.mkdirSync(day, { recursive: true });
+  const newest = path.join(day, 'rollout-b.jsonl');
+  fs.copyFileSync(new URL('./fixtures/rollout.jsonl', import.meta.url), newest);
+  fs.utimesSync(newest, 2000, 2000);
+  // Sorts first and last by name, but is older by mtime.
+  for (const name of ['rollout-a.jsonl', 'rollout-c.jsonl']) {
+    const old = path.join(day, name);
+    fs.writeFileSync(old, '{"rate_limits":{"primary":{"used_percent":99,"resets_at":1}}}\n');
+    fs.utimesSync(old, 1000, 1000);
+  }
+  const row = readCodexUsage(codex(dir));
+  assert.equal(row.short?.pct, 39);
+  assert.equal(row.long?.pct, 6);
+  assert.equal(row.at, 2000);
+});
+
+test('Codex dir without sessions gives an empty row', () => {
+  assert.deepEqual(readCodexUsage(codex(tmp())), { id: 'codex/personal' });
+});
+
+test('collectUsage returns one row per account, agy without windows', () => {
+  const accounts: Account[] = [claude, codex(tmp()), { provider: 'agy', name: 'personal', dir: tmp() }];
+  const rows = collectUsage({ accounts, warnPercent: 90, shareProjects: false }, claudeHome(cache));
+  assert.deepEqual(rows.map((r) => r.id), ['claude/personal', 'codex/personal', 'agy/personal']);
+  assert.equal(rows[0].short?.pct, 39);
+  assert.deepEqual(rows[2], { id: 'agy/personal' });
+});
+
+test('renders n/a, warning marks and age', () => {
+  const now = Date.UTC(2026, 11, 30, 12, 0) / 1000;
+  const out = renderUsage(
+    [
+      {
+        id: 'claude/personal',
+        short: { pct: 39.9, resetsAt: now + 3600 },
+        long: { pct: 88, resetsAt: now + 3 * 86400 },
+        at: now - 7200,
+      },
+      { id: 'claude/devtech' },
+    ],
+    now,
+    85,
+  );
+  const [head, personal, devtech] = out.split('\n');
+  assert.match(head, /^Account +5h +Resets +7d +Resets +Age$/);
+  assert.match(personal, /^claude\/personal +39% +13:00 +88%! +Sat 02 Jan 12:00 +2h old$/);
+  assert.match(devtech, /^claude\/devtech +n\/a +n\/a +n\/a +n\/a +no data$/);
+  assert.equal(head.indexOf('5h'), personal.indexOf('39%'));
+});
+
+test('age is empty when fresh and in minutes under an hour', () => {
+  const line = (age: number) => renderUsage([{ id: 'x', at: 10000 - age }], 10000, 90).split('\n')[1];
+  assert.doesNotMatch(line(299), /old|no data/);
+  assert.match(line(300), /5m old$/);
+  assert.match(line(3599), /59m old$/);
+  assert.match(line(3600), /1h old$/);
+});
