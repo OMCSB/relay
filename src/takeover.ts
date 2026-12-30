@@ -138,3 +138,105 @@ export function renderMenu(from: Account, due: Due, options: Option[]): string {
   const lines = options.map((o, i) => `  ${i + 1}) ${o.label}`);
   return [`Claude (${from.name}) ${due.detail}.`, 'Continue this task on:', ...lines].join('\n');
 }
+
+// Never overwrites: what the target account already has stays as it is.
+export function copySession(transcript: string, fromDir: string, toDir: string): string {
+  const rel = path.relative(path.join(fromDir, 'projects'), transcript);
+  const parts = rel.split(path.sep);
+  if (parts.length !== 2 || parts[0] === '..' || !rel.endsWith('.jsonl')) {
+    throw new Error(`Session transcript is not inside ${fromDir}`);
+  }
+  const target = path.join(toDir, 'projects', rel);
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  // Accounts can share one projects folder through a symlink: nothing to copy then.
+  if (fs.realpathSync(path.dirname(target)) === fs.realpathSync(path.dirname(transcript))) return target;
+  // Transcript last, so an interrupted copy does not leave a session without its subagents.
+  const dir = transcript.replace(/\.jsonl$/, '');
+  if (fs.existsSync(dir)) {
+    fs.cpSync(dir, target.replace(/\.jsonl$/, ''), { recursive: true, force: false, errorOnExist: false });
+  }
+  try {
+    fs.copyFileSync(transcript, target, fs.constants.COPYFILE_EXCL);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  return target;
+}
+
+function summarise(transcript: string | undefined) {
+  const requests: string[] = [];
+  const files = new Set<string>();
+  let reply = '';
+  let lines: string[] = [];
+  try {
+    if (transcript) lines = fs.readFileSync(transcript, 'utf8').split('\n');
+  } catch {
+    // Missing or unreadable: the note still names the session and folder.
+  }
+  for (const line of lines) {
+    let entry: any;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue; // partially written line
+    }
+    // Injected lines and the limit error are not part of the conversation.
+    if (entry?.isMeta || entry?.isCompactSummary || entry?.isApiErrorMessage) continue;
+    const content = entry?.message?.content;
+    const blocks: any[] = typeof content === 'string' ? [{ type: 'text', text: content }] : [content ?? []].flat();
+    const text = blocks
+      .filter((b) => b?.type === 'text' && typeof b.text === 'string' && !b.text.startsWith('<'))
+      .map((b) => b.text)
+      .join('\n');
+    if (entry?.type === 'user' && text) requests.push(text);
+    if (entry?.type !== 'assistant') continue;
+    if (text) reply = text;
+    for (const b of blocks) {
+      if (b?.type === 'tool_use' && ['Edit', 'Write', 'MultiEdit'].includes(b.name) && b.input?.file_path) {
+        files.add(b.input.file_path);
+      }
+    }
+  }
+  return { requests: requests.slice(-3), reply, files: [...files] };
+}
+
+export function buildHandover(home: string, session: Step): string {
+  const id = session.session!;
+  const note = handoverPath(home, id);
+  if (fs.existsSync(note)) return note;
+  const { requests, reply, files } = summarise(session.transcript);
+  const list = (items: string[]) => items.map((item) => `- ${item}`).join('\n');
+  const text = [
+    '# Handover (automatic)',
+    `session: ${id}\ncwd: ${session.cwd ?? 'n/a'}`,
+    '## Last requests',
+    list(requests.map((r) => r.slice(0, 500))),
+    '## Last reply',
+    reply.slice(0, 2000),
+    '## Files touched',
+    list(files),
+  ].join('\n\n');
+  const file = handoverPath(home, `${id}-auto`);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // relay's own file, rebuilt each time so it never lags behind the conversation.
+  fs.writeFileSync(file, text + '\n', { mode: 0o600 });
+  return file;
+}
+
+export function handoverPrompt(file: string): string {
+  return `Continue the task described in this handover note. Read it first: ${file}\n\n${fs.readFileSync(file, 'utf8')}`;
+}
+
+export function logTakeover(home: string, entry: { session: string; from: string; to: string; reason: string }): void {
+  const file = path.join(home, 'log', 'steps.jsonl');
+  try {
+    // Not recursive: without a relay home this fails, and so does the append below.
+    fs.mkdirSync(path.dirname(file), { mode: 0o700 });
+  } catch {}
+  try {
+    const step = { ts: new Date().toISOString(), event: 'takeover', ...entry };
+    fs.appendFileSync(file, JSON.stringify(step) + '\n', { mode: 0o600 });
+  } catch {
+    // Logging must not block a takeover.
+  }
+}

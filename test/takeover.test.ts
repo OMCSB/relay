@@ -6,7 +6,17 @@ import path from 'node:path';
 import { parseChoice, pickOption } from '../src/ask.ts';
 import type { Account, Config } from '../src/config.ts';
 import type { Step } from '../src/log.ts';
-import { findSession, handoverPath, renderMenu, takeoverDue, takeoverOptions } from '../src/takeover.ts';
+import {
+  buildHandover,
+  copySession,
+  findSession,
+  handoverPath,
+  handoverPrompt,
+  logTakeover,
+  renderMenu,
+  takeoverDue,
+  takeoverOptions,
+} from '../src/takeover.ts';
 import type { UsageRow } from '../src/usage.ts';
 
 process.env.TZ = 'UTC';
@@ -200,4 +210,113 @@ test('wait lasts until every exhausted window has reset', () => {
   assert.equal(wait(w(10, h5), w(20, d3)), 'Wait until 13:00');
   assert.equal(wait(w(10, h5), w(99, d3)), 'Wait until Mon 18 Jan 08:00');
   assert.equal(wait(w(100, now), w(20, d3)), 'Wait until Mon 18 Jan 08:00');
+});
+
+function accountDirs() {
+  const from = tmp();
+  const to = tmp();
+  const proj = path.join(from, 'projects', 'p');
+  fs.mkdirSync(path.join(proj, 's1', 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 's1.jsonl'), 'main');
+  fs.writeFileSync(path.join(proj, 's1', 'subagents', 'agent-1.jsonl'), 'sub');
+  return { from, to, transcript: path.join(proj, 's1.jsonl'), target: path.join(to, 'projects', 'p', 's1.jsonl') };
+}
+
+test('copySession copies the transcript and its folder', () => {
+  const { from, to, transcript, target } = accountDirs();
+  assert.equal(copySession(transcript, from, to), target);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'main');
+  assert.equal(fs.readFileSync(path.join(to, 'projects', 'p', 's1', 'subagents', 'agent-1.jsonl'), 'utf8'), 'sub');
+  assert.equal(fs.readFileSync(transcript, 'utf8'), 'main');
+});
+
+test('copySession never overwrites', () => {
+  const { from, to, transcript, target } = accountDirs();
+  const sub = path.join(to, 'projects', 'p', 's1', 'subagents', 'agent-1.jsonl');
+  fs.mkdirSync(path.dirname(sub), { recursive: true });
+  fs.writeFileSync(target, 'theirs');
+  fs.writeFileSync(sub, 'theirs too');
+  assert.equal(copySession(transcript, from, to), target);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'theirs');
+  assert.equal(fs.readFileSync(sub, 'utf8'), 'theirs too');
+});
+
+test('copySession accepts accounts that share projects', () => {
+  const { from, to, transcript, target } = accountDirs();
+  fs.symlinkSync(path.join(from, 'projects'), path.join(to, 'projects'));
+  assert.equal(copySession(transcript, from, to), target);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'main');
+});
+
+test('copySession rejects a transcript outside the account', () => {
+  const { from, to, transcript } = accountDirs();
+  const message = { message: `Session transcript is not inside ${to}` };
+  assert.throws(() => copySession(transcript, to, from), message);
+  assert.throws(() => copySession(path.join(to, 'projects', '..', 's1.jsonl'), to, from), message);
+});
+
+test('buildHandover prefers the /handover note', () => {
+  const home = tmp();
+  const s = session(home);
+  fs.mkdirSync(path.join(home, 'handovers'));
+  fs.writeFileSync(handoverPath(home, 's1'), 'note');
+  assert.equal(buildHandover(home, s), handoverPath(home, 's1'));
+});
+
+test('buildHandover summarises the transcript without tool results', () => {
+  const home = tmp();
+  const user = (content: unknown, extra = {}) =>
+    JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
+  const reply = (...content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } });
+  const use = (name: string, file_path: string) => ({ type: 'tool_use', name, input: { file_path } });
+  const s = session(home, [
+    user('first request'),
+    user('second request'),
+    user([{ type: 'text', text: 'third request' + 'x'.repeat(600) }]),
+    reply(use('Edit', '/a'), use('Write', '/b'), use('Read', '/read-only')),
+    user([{ type: 'tool_result', content: 'SECRET' }]),
+    user('<command-name>/clear</command-name>'),
+    user('injected skill text', { isMeta: true }),
+    'not json',
+    user('fourth request'),
+    reply({ type: 'text', text: 'final reply' }),
+    reply(use('MultiEdit', '/a')),
+    limitLine,
+  ]);
+  s.cwd = '/work';
+  const file = buildHandover(home, s);
+  assert.equal(file, path.join(home, 'handovers', 's1-auto.md'));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const note = fs.readFileSync(file, 'utf8');
+  assert.ok(note.startsWith('# Handover (automatic)\n'));
+  assert.match(note, /^session: s1$/m);
+  assert.match(note, /^cwd: \/work$/m);
+  const section = (title: string) => note.split(`## ${title}\n\n`)[1].split('\n\n## ')[0].trim();
+  const third = ('third request' + 'x'.repeat(600)).slice(0, 500);
+  assert.equal(section('Last requests'), `- second request\n- ${third}\n- fourth request`);
+  assert.equal(section('Last reply'), 'final reply');
+  assert.equal(section('Files touched'), '- /a\n- /b');
+  assert.doesNotMatch(note, /SECRET|command-name|injected/);
+});
+
+test('handoverPrompt includes the note', () => {
+  const file = path.join(tmp(), 'n.md');
+  fs.writeFileSync(file, 'the note');
+  assert.equal(
+    handoverPrompt(file),
+    `Continue the task described in this handover note. Read it first: ${file}\n\nthe note`,
+  );
+});
+
+test('logTakeover appends a step and ignores errors', () => {
+  const home = tmp();
+  const entry = { session: 's1', from: 'claude/a', to: 'codex/default', reason: 'limit' };
+  logTakeover(home, entry);
+  const file = path.join(home, 'log', 'steps.jsonl');
+  const { ts, ...step } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(Date.parse(ts));
+  assert.deepEqual(step, { event: 'takeover', ...entry });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  logTakeover(path.join(home, 'missing'), entry);
+  assert.equal(fs.existsSync(path.join(home, 'missing')), false);
 });

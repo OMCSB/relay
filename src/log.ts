@@ -17,6 +17,7 @@ export interface Step {
   roleModel?: string;
   description?: string;
   transcript?: string;
+  cwd?: string;
   source?: string;
   error?: string;
 }
