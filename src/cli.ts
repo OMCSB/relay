@@ -5,7 +5,7 @@ import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
 import { accountId, findAccount, loadConfig, type Account, type Config } from './config.ts';
 import { launch } from './launch.ts';
-import { pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
+import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
 import { syncAll, type SyncReport } from './sync.ts';
 import {
@@ -15,6 +15,7 @@ import {
   handoverPath,
   handoverPrompt,
   logTakeover,
+  restrict,
   renderMenu,
   takeoverDue,
   takeoverOptions,
@@ -107,17 +108,32 @@ async function runWithTakeover(
     record();
     // The resumed session has the same id: set the used note aside so it cannot trigger again.
     const note = handoverPath(home, id);
-    if (fs.existsSync(note)) fs.renameSync(note, `${note}.used`);
+    if (fs.existsSync(note)) {
+      restrict(note);
+      fs.renameSync(note, `${note}.used`);
+    }
     current = target;
     args = ['--resume', id, '--allow-account-switch'];
   }
 }
 
 function printLog(home: string, id: string | undefined, all: boolean): void {
-  let steps = readSteps(home);
+  const logged = readSteps(home);
+  let steps = logged;
+  let own = logged;
   if (!all) {
-    const session = pickSession(steps, id);
-    steps = session === undefined ? [] : steps.filter((s) => s.session === session);
+    const session = pickSession(logged, id);
+    const transcriptOf = (of?: string) => logged.findLast((s) => s.session === of && s.transcript)?.transcript;
+    const chain = new Set(session === undefined ? [] : [session]);
+    let last = session;
+    for (let hop = 0; hop < 10 && last !== undefined; hop++) {
+      const transcript = transcriptOf(last);
+      last = transcript ? forkParent(transcript) : undefined;
+      if (last === undefined || chain.has(last)) break;
+      chain.add(last);
+    }
+    steps = logged.filter((s) => s.session !== undefined && chain.has(s.session));
+    own = steps.filter((s) => s.session === session);
   }
   if (!steps.length) {
     console.log('No steps logged.');
@@ -127,8 +143,8 @@ function printLog(home: string, id: string | undefined, all: boolean): void {
     console.log(renderLog(steps, undefined));
     return;
   }
-  const transcript = steps.findLast((s) => s.transcript)?.transcript;
-  console.log(renderLog(steps, transcript ? transcriptTokens(transcript) : { agents: {} }));
+  const transcript = own.findLast((s) => s.transcript)?.transcript;
+  console.log(renderLog(steps, transcript ? transcriptTokens(transcript) : { agents: {} }, own));
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env, deps: Deps = {}): Promise<number> {

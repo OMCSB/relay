@@ -243,3 +243,32 @@ test('agy window without a numeric remaining fraction is left out', () => {
   assert.equal(row.short, undefined);
   assert.equal(row.long, undefined);
 });
+
+test('falls back to an older rollout when the newest has no rate_limits', () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'sessions'));
+  const add = (name: string, line: string, mtime: number) => {
+    const file = path.join(dir, 'sessions', `rollout-${name}.jsonl`);
+    fs.writeFileSync(file, line + '\n');
+    fs.utimesSync(file, mtime, mtime);
+  };
+  const limits = (pct: number) => `{"rate_limits":{"primary":{"used_percent":${pct},"resets_at":9999999999}}}`;
+  add('old', limits(12), 1000);
+  add('older', limits(50), 500);
+  add('new', '{"type":"message"}', 2000);
+  const row = readCodexUsage(codex(dir));
+  assert.equal(row.short?.pct, 12);
+  assert.equal(row.at, 1000);
+  // Only the 5 newest files are read.
+  for (let i = 0; i < 4; i++) add(`empty${i}`, '{}', 1500 + i);
+  assert.deepEqual(readCodexUsage(codex(dir)), { id: 'codex/default' });
+});
+
+test('agy bucket without a reset time still gives a window', () => {
+  const buckets = [{ window: '5h', remaining_fraction: 1 }, { window: 'weekly', remaining_fraction: 0, reset_time: 'x' }];
+  const out = JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets }] } } });
+  const rows = readAgyUsage(tmp(), agy, 1000, () => out);
+  assert.deepEqual(rows[0].short, { pct: 0, resetsAt: undefined });
+  assert.deepEqual(rows[0].long, { pct: 100, resetsAt: undefined });
+  assert.match(renderUsage(rows, 1000, 90), /agy\/default gemini +0% +n\/a +100%! +n\/a/);
+});

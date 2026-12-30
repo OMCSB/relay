@@ -292,7 +292,9 @@ test('buildHandover prefers the /handover note', () => {
   const s = session(home);
   fs.mkdirSync(path.join(home, 'handovers'));
   fs.writeFileSync(handoverPath(home, 's1'), 'note');
+  fs.chmodSync(handoverPath(home, 's1'), 0o644);
   assert.equal(buildHandover(home, s), handoverPath(home, 's1'));
+  assert.equal(fs.statSync(handoverPath(home, 's1')).mode & 0o777, 0o600);
 });
 
 test('buildHandover summarises the transcript without tool results', () => {
@@ -399,4 +401,19 @@ test('an injected line after the limit error does not hide it', () => {
   const injected = JSON.stringify({ type: 'user', isMeta: true, message: { content: 'reminder' } });
   const s = session(home, [limitLine, injected]);
   assert.deepEqual(takeoverDue(home, [s], s, undefined, now), { reason: 'limit', detail: text });
+});
+
+test('a window without a reset time is never expired or exhausted', () => {
+  const rows: UsageRow[] = [
+    { id: 'claude/default', short: { pct: 100 }, at: now },
+    { id: 'claude/devtech', short: { pct: 0 }, long: { pct: 100 } },
+    { id: 'agy/default gemini', short: { pct: 40 }, long: { pct: 100 } },
+  ];
+  const labels = takeoverOptions(cfg, main, rows, now).map((o) => o.label);
+  assert.match(labels[0], /5h 0% {2}7d 100% /);
+  assert.match(labels[2], /gemini 5h 40% {3}\(/);
+  assert.equal(labels[3], 'Wait until n/a');
+  const home = tmp();
+  const s = session(home);
+  assert.equal(takeoverDue(home, [s], s, rows[0], now), undefined);
 });

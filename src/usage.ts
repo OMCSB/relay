@@ -6,7 +6,7 @@ import { readSteps } from './log.ts';
 
 export interface Window {
   pct: number;
-  resetsAt: number;
+  resetsAt?: number;
 }
 
 export interface UsageRow {
@@ -44,37 +44,37 @@ function findRateLimits(value: unknown): any {
   return undefined;
 }
 
-function newestRollout(dir: string): { file: string; mtime: number } | undefined {
-  let newest: { file: string; mtime: number } | undefined;
+function newestRollouts(dir: string, count: number): { file: string; mtime: number }[] {
+  const found: { file: string; mtime: number }[] = [];
   for (const name of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
     const base = path.basename(name);
     if (!base.startsWith('rollout-') || !base.endsWith('.jsonl')) continue;
     const file = path.join(dir, name);
-    const mtime = fs.statSync(file).mtimeMs / 1000;
-    if (!newest || mtime > newest.mtime) newest = { file, mtime };
+    found.push({ file, mtime: fs.statSync(file).mtimeMs / 1000 });
   }
-  return newest;
+  return found.sort((a, b) => b.mtime - a.mtime).slice(0, count);
 }
 
 export function readCodexUsage(a: Account): UsageRow {
   const id = accountId(a);
   try {
-    const newest = newestRollout(path.join(a.dir, 'sessions'));
-    if (!newest) return { id };
-    const lines = fs.readFileSync(newest.file, 'utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      // Rollouts run to megabytes, so only parse lines that can match.
-      if (!lines[i].includes('"rate_limits"')) continue;
-      let limits: any;
-      try {
-        limits = findRateLimits(JSON.parse(lines[i]));
-      } catch {
-        continue; // partially written line
+    // A session that has not had a reply yet records no limits.
+    for (const { file, mtime } of newestRollouts(path.join(a.dir, 'sessions'), 5)) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        // Rollouts run to megabytes, so only parse lines that can match.
+        if (!lines[i].includes('"rate_limits"')) continue;
+        let limits: any;
+        try {
+          limits = findRateLimits(JSON.parse(lines[i]));
+        } catch {
+          continue; // partially written line
+        }
+        if (!limits) continue;
+        const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
+        const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
+        if (short || long) return { id, short, long, at: Math.floor(mtime) };
       }
-      if (!limits) continue;
-      const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
-      const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
-      if (short || long) return { id, short, long, at: Math.floor(newest.mtime) };
     }
   } catch {
     // No sessions yet, or unreadable: one account must not break the table.
@@ -107,7 +107,7 @@ function agyRows(id: string, groups: any, at: number): UsageRow[] {
       // null would coerce to 0, which reads as fully used.
       const pct = Number.isFinite(b?.remaining_fraction) ? Math.round((1 - b.remaining_fraction) * 100) : NaN;
       const resetsAt = Date.parse(b?.reset_time) / 1000;
-      return Number.isFinite(pct) && Number.isFinite(resetsAt) ? { pct, resetsAt } : undefined;
+      return Number.isFinite(pct) ? { pct, resetsAt: Number.isFinite(resetsAt) ? resetsAt : undefined } : undefined;
     };
     const label = AGY_LABELS[g.name] ?? g.name.toLowerCase().replace(/\s+/g, '');
     return { id: `${id} ${label}`, short: window('5h'), long: window('weekly'), at };
@@ -172,8 +172,9 @@ export function renderUsage(rows: UsageRow[], now: number, warnPercent: number):
   const cells = (w?: Window) => {
     if (!w) return ['n/a', 'n/a'];
     // Past its reset the recorded percent no longer applies.
-    if (w.resetsAt <= now) return ['0%', 'reset'];
-    return [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, formatReset(w.resetsAt, now)];
+    if (w.resetsAt !== undefined && w.resetsAt <= now) return ['0%', 'reset'];
+    const reset = w.resetsAt === undefined ? 'n/a' : formatReset(w.resetsAt, now);
+    return [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, reset];
   };
   const table = [
     ['Account', '5h', 'Resets', '7d', 'Resets', 'Age'],

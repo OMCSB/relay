@@ -18,6 +18,15 @@ export function handoverPath(home: string, session: string): string {
   return path.join(home, 'handovers', `${session}.md`);
 }
 
+// The /handover note is written with default permissions; it quotes the conversation.
+export function restrict(file: string): void {
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Best effort: it must not block a takeover.
+  }
+}
+
 const CHUNK = 256 * 1024;
 const MAX_TAIL = 8 * 1024 * 1024;
 
@@ -86,7 +95,7 @@ export function takeoverDue(
   if (usage?.at === undefined || nowS - usage.at >= 600) return undefined;
   for (const [label, w] of [['5h', usage.short], ['7d', usage.long]] as const) {
     // Past its reset the recorded percent no longer applies.
-    if (w && w.pct >= 98 && w.resetsAt > nowS) return { reason: 'limit', detail: `${label} at ${Math.floor(w.pct)}%` };
+    if (w && w.pct >= 98 && (w.resetsAt ?? 0) > nowS) return { reason: 'limit', detail: `${label} at ${Math.floor(w.pct)}%` };
   }
   return undefined;
 }
@@ -100,8 +109,9 @@ export interface Option {
 function quota(name: string, w: Window | undefined, nowS: number): string {
   if (!w) return `${name} n/a`;
   // Past its reset the recorded percent no longer applies.
-  const pct = w.resetsAt <= nowS ? 0 : w.pct;
-  return `${name} ${Math.floor(pct)}%${pct >= 98 ? '!' : ''}`;
+  const pct = w.resetsAt !== undefined && w.resetsAt <= nowS ? 0 : w.pct;
+  // Without a reset time a window never counts as exhausted.
+  return `${name} ${Math.floor(pct)}%${pct >= 98 && w.resetsAt !== undefined ? '!' : ''}`;
 }
 
 export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], nowS: number): Option[] {
@@ -126,14 +136,16 @@ export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], no
       .filter((r) => r.id.startsWith(`${accountId(a)} `))
       .map((r) => {
         // The weekly window only shows when it is what blocks the group.
-        const long = r.long && r.long.pct >= 98 && r.long.resetsAt > nowS ? ` ${quota('7d', r.long, nowS)}` : '';
+        const long = r.long && r.long.pct >= 98 && (r.long.resetsAt ?? 0) > nowS ? ` ${quota('7d', r.long, nowS)}` : '';
         return `${r.id.slice(accountId(a).length + 1)} ${quota('5h', r.short, nowS)}${long}`;
       });
     const quotas = groups.join(' · ') || quota('5h', undefined, nowS);
     return { kind: 'handover', account: a, label: line(named('Antigravity', a), quotas, 'handover note') };
   });
 
-  const pending = [row(from)?.short, row(from)?.long].filter((w): w is Window => !!w && w.resetsAt > nowS);
+  const pending = [row(from)?.short, row(from)?.long].filter(
+    (w): w is Required<Window> => w?.resetsAt !== undefined && w.resetsAt > nowS,
+  );
   // An exhausted window blocks until its own reset, so every one of them has to pass.
   const exhausted = pending.filter((w) => w.pct >= 98).map((w) => w.resetsAt);
   const resetsAt = exhausted.length ? Math.max(...exhausted) : Math.min(...pending.map((w) => w.resetsAt));
@@ -252,7 +264,10 @@ function summarise(transcript: string | undefined) {
 export function buildHandover(home: string, session: Step): string {
   const id = session.session!;
   const note = handoverPath(home, id);
-  if (fs.existsSync(note)) return note;
+  if (fs.existsSync(note)) {
+    restrict(note);
+    return note;
+  }
   const { requests, reply, files } = summarise(session.transcript);
   const list = (items: string[]) => items.map((item) => `- ${item}`).join('\n');
   const text = [

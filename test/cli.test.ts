@@ -242,6 +242,7 @@ test('resume copies the conversation and continues it on the other account', asy
   assert.equal(calls().length, 2);
   assert.match(fs.readFileSync(devtechCopy, 'utf8'), /limit hit/);
   assert.equal(fs.existsSync(path.join(RELAY_HOME, 'handovers', 's1.md')), false);
+  assert.equal(fs.statSync(path.join(RELAY_HOME, 'handovers', 's1.md.used')).mode & 0o777, 0o600);
   out.length = 0;
   assert.equal(await run([], ['log', '--all']), 0);
   assert.match(out.join('\n'), / {2}takeover claude\/default -> claude\/devtech \(handover\)$/m);
@@ -326,4 +327,40 @@ test('a limit without a session record is reported once', async (t) => {
   assert.equal(await run([]), 4);
   assert.deepEqual(prompts, []);
   assert.deepEqual(out, ['relay: no session record, takeover unavailable']);
+});
+
+test('log follows a fork back to its parent sessions', () => {
+  const { tmp, RELAY_HOME, write, relay } = setup();
+  const file = (id: string) => path.join(tmp, 't', `${id}.jsonl`);
+  const fork = (id: string, parent: string) =>
+    write(file(id), JSON.stringify({ type: 'user', forkedFrom: { sessionId: parent, messageUuid: 'u' } }) + '\n');
+  const step = (event: string, session: string, extra = {}) =>
+    JSON.stringify({ ts: '2026-12-30T08:40:00.000Z', event, session, account: 'default', provider: 'claude', ...extra });
+  const session = (id: string) => step('session', id, { transcript: file(id) });
+  write(file('parent'), '{}\n');
+  fork('child', 'parent');
+  write(
+    path.join(RELAY_HOME, 'log', 'steps.jsonl'),
+    [
+      session('other'),
+      step('tool', 'other', { tool: 'Glob' }),
+      session('parent'),
+      step('tool', 'parent', { tool: 'Bash', agentId: 'a1', agent: 'scout' }),
+      step('takeover', 'parent', { from: 'claude/default', to: 'claude/devtech', reason: 'limit' }),
+      session('child'),
+      step('tool', 'child', { tool: 'Read' }),
+      '',
+    ].join('\n'),
+  );
+  for (const args of [['log'], ['log', '--session', 'child']]) {
+    const out = relay(...args).stdout;
+    assert.match(out, /Bash[\s\S]*takeover claude\/default -> claude\/devtech \(limit\)[\s\S]*Read/);
+    assert.doesNotMatch(out, /Glob/);
+    // Totals cover the chosen session only.
+    assert.doesNotMatch(out, /^scout:/m);
+  }
+  fork('parent', 'child');
+  const cycle = relay('log').stdout;
+  assert.equal(cycle.match(/Read/g)?.length, 1);
+  assert.match(cycle, /Bash/);
 });
