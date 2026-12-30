@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { accountId, type Account, type Config } from './config.ts';
+import { accountId, orchestrator, type Account, type Config } from './config.ts';
 import { stamp } from './links.ts';
 import type { Step } from './log.ts';
 import { formatReset, type UsageRow, type Window } from './usage.ts';
@@ -150,7 +150,14 @@ export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], no
   const exhausted = pending.filter((w) => w.pct >= 98).map((w) => w.resetsAt);
   const resetsAt = exhausted.length ? Math.max(...exhausted) : Math.min(...pending.map((w) => w.resetsAt));
   const until = pending.length ? formatReset(resetsAt, nowS) : 'n/a';
-  return [...claude, ...codex, ...agy, { kind: 'wait', label: `Wait until ${until}` }];
+  const order = orchestrator(cfg)?.fallback ?? [];
+  const rank = (o: Option) => {
+    const i = order.indexOf(accountId(o.account!));
+    return i < 0 ? Infinity : i;
+  };
+  // Array.sort is stable, so unlisted accounts keep their phase 3 order.
+  const ranked = [...claude, ...codex, ...agy].sort((a, b) => rank(a) - rank(b));
+  return [...ranked, { kind: 'wait', label: `Wait until ${until}` }];
 }
 
 export function renderMenu(from: Account, due: Due, options: Option[]): string {

@@ -154,6 +154,14 @@ test('options list claude, then codex and agy, then wait', () => {
   ]);
 });
 
+test('orchestrator fallback orders the options, wait stays last', () => {
+  const orch = { name: 'o', purpose: 'p', provider: 'claude' as const, model: 'm', orchestrator: true, fallback: ['agy/default', 'claude/devtech'] };
+  const options = takeoverOptions({ ...cfg, roles: [orch] }, main, [], now);
+  assert.deepEqual(options.map((o) => o.account && `${o.account.provider}/${o.account.name}`), [
+    'agy/default', 'claude/devtech', 'codex/default', undefined,
+  ]);
+});
+
 test('exhausted windows are marked, reset ones read 0% and missing ones n/a', () => {
   const labels = takeoverOptions(cfg, main, [
     { id: 'claude/devtech', short: w(98.4), long: w(100, now) },

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
-import { accountId, findAccount, loadConfig, roleAccount, type Account, type Config } from './config.ts';
+import { accountId, findAccount, loadConfig, orchestrator, roleAccount, type Account, type Config } from './config.ts';
 import { execArgs, launch } from './launch.ts';
 import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
@@ -159,12 +159,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
       const head = split < 0 ? rest : rest.slice(0, split);
       if (head.length <= 1) {
         if (!requireAccounts(cfg)) return 1;
-        if (!head.length && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
+        const ref = head[0] ?? orchestrator(cfg)?.account ?? 'claude/default';
+        if (!head.length && ref === 'claude/default' && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
           console.error('No claude/default account. Add it with: relay account add claude default');
           return 1;
         }
         const args = split < 0 ? [] : rest.slice(split + 1);
-        const account = runAccount(cfg, head[0] ?? 'claude/default');
+        const account = runAccount(cfg, ref);
         // Extra args mean a scripted call: no menu after it.
         if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
         return await launch(cfg, account, args, env);

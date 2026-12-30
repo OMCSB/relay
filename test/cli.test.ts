@@ -310,6 +310,28 @@ test('a diverged copy is never resumed', async (t) => {
   assert.equal(fs.readFileSync(devtechCopy, 'utf8'), 'their own work\n');
 });
 
+test('run with no account launches the orchestrator account with the takeover loop', async (t) => {
+  const { run, calls, seed, RELAY_HOME, HOME } = takeoverSetup(t);
+  const roles = [{ name: 'o', purpose: 'p', provider: 'claude', model: 'm', orchestrator: true, account: 'claude/devtech' }];
+  const file = path.join(RELAY_HOME, 'relay.json');
+  seed('claude/default', 'claude/devtech');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), roles }));
+  assert.equal(await run([]), 3);
+  assert.deepEqual(calls().map((c) => c.dir), [path.join(HOME, '.claude-devtech')]);
+});
+
+test('a codex orchestrator account launches codex without the takeover loop', async (t) => {
+  const { run, calls, seed, RELAY_HOME, prompts, out } = takeoverSetup(t, 'limit');
+  const roles = [{ name: 'o', purpose: 'p', provider: 'codex', model: 'm', orchestrator: true, account: 'codex/default' }];
+  const file = path.join(RELAY_HOME, 'relay.json');
+  seed('claude/default', 'codex/default');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), roles }));
+  assert.equal(await run([]), 5);
+  assert.deepEqual(calls().map((c) => c.cmd), ['codex']);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(out, []);
+});
+
 test('extra args skip the takeover check', async (t) => {
   const { run, calls, prompts, out } = takeoverSetup(t, 'limit');
   assert.equal(await run([], ['run', 'default', '--', '-p', 'hi']), 3);
