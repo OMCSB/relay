@@ -184,3 +184,15 @@ test('with no roles the routing block is removed and the rest of the master is u
   await syncAll(cfg, home, yes, env);
   assert.equal(fs.readFileSync(master, 'utf8'), 'rules\n');
 });
+
+test('a declined replace keeps another account\'s real agents dir', async () => {
+  const { env, home, user, cfg, dirs } = rolesSetup();
+  fs.mkdirSync(user('.claude-devtech/agents'));
+  fs.writeFileSync(user('.claude-devtech/agents/mine.md'), 'mine\n');
+  const report = await syncAll(cfg, home, async () => false, env);
+  const theirs = user('.claude-devtech/agents');
+  assert.equal(fs.lstatSync(theirs).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(theirs, 'mine.md'), 'utf8'), 'mine\n');
+  assert.deepEqual(report.find((r) => r.target === theirs), { target: theirs, result: 'skipped' });
+  assert.ok(fs.existsSync(path.join(dirs.claude, 'small-review.md')));
+});
