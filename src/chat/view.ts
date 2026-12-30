@@ -342,11 +342,34 @@ function renderToolLines(
   return out;
 }
 
+// shortcut: counts code points, so wide characters (CJK, emoji) may overflow and get truncated; use a display-width measure if that matters.
+export function wrapLine(line: string, width: number): string[] {
+  const max = Math.max(1, width);
+  const out: string[] = [];
+  let cur = '';
+  for (const word of line.split(/(\s+)/)) {
+    if ([...cur + word].length <= max) {
+      cur += word;
+      continue;
+    }
+    if (cur.trim()) out.push(cur.trimEnd());
+    cur = word.trimStart();
+    while ([...cur].length > max) {
+      const cps = [...cur];
+      out.push(cps.slice(0, max).join(''));
+      cur = cps.slice(max).join('');
+    }
+  }
+  out.push(cur.trimEnd());
+  return out;
+}
+
 function buildTranscriptRows(
   props: ViewProps,
   g: Record<GlyphKey, string>,
   ascii: boolean,
   noColor: boolean,
+  textWidth: number,
 ): { rows: React.ReactElement[]; itemFirstRow: Map<number, number>; itemLastRow: Map<number, number> } {
   const { state, expanded, nowMs, account, folder, focus, selected } = props;
   const itemFirstRow = new Map<number, number>();
@@ -391,7 +414,7 @@ function buildTranscriptRows(
           item.queued ? h(Text, { dimColor: true, inverse: isSelected }, ' (queued)') : null,
         ),
       );
-      const lines = clean(item.text).split('\n');
+      const lines = clean(item.text).split('\n').flatMap((l) => wrapLine(l, textWidth - 3));
       for (let j = 0; j < lines.length; j++) {
         rows.push(h(Text, { key: `u-${i}-${j}`, wrap: 'truncate-end' }, `   ${lines[j]}`));
       }
@@ -412,7 +435,7 @@ function buildTranscriptRows(
       } else {
         itemFirstRow.set(i, rows.length);
       }
-      const lines = clean(item.text).split('\n');
+      const lines = clean(item.text).split('\n').flatMap((l) => wrapLine(l, textWidth - indent.length));
       for (let j = 0; j < lines.length; j++) {
         rows.push(
           h(
@@ -593,7 +616,7 @@ export function View(props: ViewProps): React.ReactElement {
     1; // hints
   const bodyHeight = Math.max(1, height - fixedRows);
 
-  const { rows: allTranscriptRows, itemFirstRow, itemLastRow } = buildTranscriptRows(props, g, ascii, noColor);
+  const { rows: allTranscriptRows, itemFirstRow, itemLastRow } = buildTranscriptRows(props, g, ascii, noColor, leftWidth - 1);
   const showTranscriptHeader = focus === 'transcript' && allTranscriptRows.length > 0;
   const transcriptHeight = showTranscriptHeader ? Math.max(0, bodyHeight - 1) : bodyHeight;
   let endIdx = allTranscriptRows.length;

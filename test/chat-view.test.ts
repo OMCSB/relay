@@ -465,3 +465,30 @@ test('narrow agent summary lead glyph reflects failed, cancelled, or done', () =
   });
   assert.match(done.plain, /✓ 1 agent:/);
 });
+
+test('long user and claude text wraps at word boundaries inside the transcript width', () => {
+  const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(' ');
+  const state: ChatState = {
+    ...initialState(),
+    status: 'ready',
+    items: [
+      { kind: 'user', text: words },
+      { kind: 'text', text: `${words} tail` },
+    ],
+  };
+  const { plain } = renderView({ state, width: 80, height: 40 });
+  const lines = plain.split('\n');
+  // Every word survives (nothing truncated) and no line exceeds the terminal width.
+  for (let i = 0; i < 40; i++) assert.ok(plain.includes(`word${i}`), `word${i} missing`);
+  assert.ok(plain.includes('tail'));
+  for (const line of lines) assert.ok(line.length <= 80, `line too long: ${line.length}`);
+  // Wrapped continuation lines keep the body indent.
+  assert.ok(lines.some((l) => /^ {3}word\d+/.test(l) && !l.includes('word0 ')));
+});
+
+test('a single word longer than the width is broken, not dropped', () => {
+  const long = 'x'.repeat(200);
+  const state: ChatState = { ...initialState(), status: 'ready', items: [{ kind: 'text', text: long }] };
+  const { plain } = renderView({ state, width: 80, height: 40 });
+  assert.equal((plain.match(/x/g) ?? []).length, 200);
+});
