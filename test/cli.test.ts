@@ -364,3 +364,20 @@ test('log follows a fork back to its parent sessions', () => {
   assert.equal(cycle.match(/Read/g)?.length, 1);
   assert.match(cycle, /Bash/);
 });
+
+test('exec runs a role and reports its failures', () => {
+  const { tmp, RELAY_HOME, HOME, write } = setup();
+  const accounts = [{ provider: 'codex', name: 'default', dir: path.join(HOME, '.codex') }];
+  const roles = [{ name: 'impl', purpose: 'p', provider: 'codex', model: 'm' }];
+  write(path.join(RELAY_HOME, 'relay.json'), JSON.stringify({ accounts, roles, warnPercent: 90, shareProjects: false }));
+  const run = (args: string[], input: string) =>
+    spawnSync(process.execPath, [cli, ...args], { env: { HOME, RELAY_HOME, PATH: tmp }, encoding: 'utf8', input });
+  assert.equal(run(['exec', 'nope'], 'x').stderr, 'relay: Unknown role: nope\n');
+  assert.equal(run(['exec', 'nope'], 'x').status, 1);
+  const empty = run(['exec', 'impl'], '  \n');
+  assert.equal(empty.status, 1);
+  assert.equal(empty.stderr, 'relay: empty task\n');
+  for (const args of [['exec'], ['exec', 'a', 'b']]) assert.equal(run(args, 'x').status, 2);
+  write(path.join(tmp, 'codex'), '#!/bin/sh\nexit 3\n', 0o755);
+  assert.equal(run(['exec', 'impl'], 'do it').status, 3);
+});

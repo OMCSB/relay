@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import type { Account, Config } from './config.ts';
+import type { Account, Config, Role } from './config.ts';
 import { userHome } from './paths.ts';
 
 export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -22,12 +22,12 @@ export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): Nod
   return env;
 }
 
-export async function launch(cfg: Config, a: Account, args: string[], base: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function launch(cfg: Config, a: Account, args: string[], base: NodeJS.ProcessEnv = process.env, stdin: 'inherit' | 'ignore' = 'inherit'): Promise<number> {
   // Each provider is named after its CLI.
   const cmd = a.provider;
   const env = launchEnv(cfg, a, base);
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { env, stdio: 'inherit' });
+    const child = spawn(cmd, args, { env, stdio: [stdin, 'inherit', 'inherit'] });
     // Ctrl-C and Ctrl-\ already reach the child through the process group; relay only has to outlive it.
     const ignore = () => {};
     const forward = (signal: NodeJS.Signals) => child.kill(signal);
@@ -44,4 +44,16 @@ export async function launch(cfg: Config, a: Account, args: string[], base: Node
       })
       .on('exit', (code) => done(code ?? 1));
   });
+}
+
+// The prompt is always the last argument.
+export function execArgs(role: Role, prompt: string): string[] {
+  const { model, effort, tools, readOnly } = role;
+  if (role.provider === 'codex') {
+    return ['exec', '--skip-git-repo-check', '-m', model, ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []), '-s', readOnly ? 'read-only' : 'workspace-write', prompt];
+  }
+  if (role.provider === 'agy') {
+    return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--mode', readOnly ? 'plan' : 'accept-edits', prompt];
+  }
+  return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), ...(tools ? ['--allowedTools', tools.join(',')] : []), ...(readOnly ? ['--permission-mode', 'plan'] : []), prompt];
 }

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
-import { accountId, findAccount, loadConfig, type Account, type Config } from './config.ts';
-import { launch } from './launch.ts';
+import { accountId, findAccount, loadConfig, roleAccount, type Account, type Config } from './config.ts';
+import { execArgs, launch } from './launch.ts';
 import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
 import { syncAll, type SyncReport } from './sync.ts';
@@ -28,6 +28,7 @@ const USAGE = `Usage:
   relay account list
   relay account add <claude|codex|agy> <name>
   relay sync
+  relay exec <role>
   relay usage [--watch]
   relay log [--session <id>] [--all]`;
 
@@ -183,6 +184,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
         console.log(`Next: ${loginCommand}`);
         return 0;
       }
+    } else if (command === 'exec' && rest.length === 1) {
+      const role = (cfg.roles ?? []).find((r) => r.name === rest[0]);
+      if (!role) throw new Error(`Unknown role: ${rest[0]}`);
+      const prompt = fs.readFileSync(0, 'utf8');
+      if (!prompt.trim()) throw new Error('empty task');
+      // The child must not inherit stdin: relay already consumed it.
+      return await launch(cfg, roleAccount(cfg, role), execArgs(role, prompt), env, 'ignore');
     } else if (command === 'sync' && !rest.length) {
       if (!requireAccounts(cfg)) return 1;
       printReport(await syncAll(cfg, home, ttyAsk(), env));

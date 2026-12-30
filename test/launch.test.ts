@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { findAccount, type Config } from '../src/config.ts';
-import { launch, launchEnv } from '../src/launch.ts';
+import { execArgs, launch, launchEnv } from '../src/launch.ts';
 
 function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
@@ -147,4 +147,26 @@ test('launch builds the child env from the env it is given', async (t) => {
   fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$MARK" = given ] && exit 7\nexit 0\n', { mode: 0o755 });
   setPath(t, tmp);
   assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), [], { HOME, PATH: tmp, MARK: 'given' }), 7);
+});
+
+test('execArgs builds each provider argument list', () => {
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'claude', model: 'm', effort: 'high', tools: ['Read', 'Grep'], readOnly: true }, 'go'),
+    ['-p', '--model', 'm', '--effort', 'high', '--allowedTools', 'Read,Grep', '--permission-mode', 'plan', 'go'],
+  );
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'codex', model: 'm', effort: 'low', readOnly: true }, 'go'),
+    ['exec', '--skip-git-repo-check', '-m', 'm', '-c', 'model_reasoning_effort=low', '-s', 'read-only', 'go'],
+  );
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'agy', model: 'm' }, 'go'),
+    ['-p', '--model', 'm', '--mode', 'accept-edits', 'go'],
+  );
+});
+
+test('launch can ignore stdin', async (t) => {
+  const { tmp, cfg } = setup();
+  fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n[ -z "$(cat)" ] && exit 0\nexit 5\n', { mode: 0o755 });
+  setPath(t, tmp);
+  assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), [], process.env, 'ignore'), 0);
 });
