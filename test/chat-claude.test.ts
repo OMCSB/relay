@@ -244,3 +244,52 @@ test('startClaude calls onExit once when claude binary is missing', async (t) =>
   assert.equal(result.code, null);
   assert.ok(result.stderr.length > 0);
 });
+
+test('startClaude does not swallow errors thrown by onEvent', async (t) => {
+  const script = `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({ type: 'boom' }) + '\\n');
+process.exit(0);
+`;
+  const { tmp, env, account, cfg, cleanup } = makeTempBin(script);
+  t.after(cleanup);
+
+  const expected = new Error('consumer failed');
+  const prevListeners = process.listeners('uncaughtException');
+  process.removeAllListeners('uncaughtException');
+  const restoreListeners = () => {
+    process.removeAllListeners('uncaughtException');
+    for (const listener of prevListeners) {
+      process.on('uncaughtException', listener);
+    }
+  };
+  t.after(restoreListeners);
+
+  let caught: unknown;
+  const errorSeen = new Promise<void>((resolve) => {
+    process.once('uncaughtException', (err) => {
+      caught = err;
+      resolve();
+    });
+  });
+
+  const exited = new Promise<void>((resolve) => {
+    startClaude(cfg, account, {
+      cwd: tmp,
+      env,
+      onEvent() {
+        throw expected;
+      },
+      onExit() {
+        resolve();
+      },
+    });
+  });
+
+  try {
+    await Promise.all([errorSeen, exited]);
+  } finally {
+    restoreListeners();
+  }
+
+  assert.equal(caught, expected);
+});

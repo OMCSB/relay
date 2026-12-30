@@ -49,11 +49,14 @@ export function startClaude(
   const emitLine = (raw: string) => {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (!line) return;
+    let event: unknown;
     try {
-      opts.onEvent(JSON.parse(line));
+      event = JSON.parse(line);
     } catch {
       // Skip non-JSON lines.
+      return;
     }
+    opts.onEvent(event);
   };
 
   const finish = (code: number | null, fallbackStderr?: string) => {
