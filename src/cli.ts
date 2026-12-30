@@ -36,9 +36,12 @@ function printLog(home: string, id: string | undefined, all: boolean): void {
     console.log('No steps logged.');
     return;
   }
+  if (all) {
+    console.log(renderLog(steps, undefined));
+    return;
+  }
   const transcript = steps.findLast((s) => s.transcript)?.transcript;
-  const tokens = transcript ? transcriptTokens(transcript) : { agents: {} };
-  console.log(renderLog(steps, all ? undefined : tokens));
+  console.log(renderLog(steps, transcript ? transcriptTokens(transcript) : { agents: {} }));
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {

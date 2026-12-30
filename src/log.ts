@@ -38,7 +38,8 @@ export function readSteps(home: string): Step[] {
   return text.split('\n').flatMap((line) => {
     try {
       const step = JSON.parse(line);
-      return typeof step === 'object' && step !== null ? [step as Step] : [];
+      // An array has neither string field, so this keeps plain objects only.
+      return typeof step?.event === 'string' && typeof step.ts === 'string' ? [step as Step] : [];
     } catch {
       return []; // partially written line
     }
@@ -69,11 +70,12 @@ function fileTokens(file: string): Tokens | undefined {
     }
   }
   const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const count = (value: unknown) => (Number.isFinite(value) ? (value as number) : 0);
   for (const u of usages.values()) {
-    total.input += u.input_tokens ?? 0;
-    total.output += u.output_tokens ?? 0;
-    total.cacheRead += u.cache_read_input_tokens ?? 0;
-    total.cacheWrite += u.cache_creation_input_tokens ?? 0;
+    total.input += count(u.input_tokens);
+    total.output += count(u.output_tokens);
+    total.cacheRead += count(u.cache_read_input_tokens);
+    total.cacheWrite += count(u.cache_creation_input_tokens);
   }
   return total;
 }

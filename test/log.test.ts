@@ -37,7 +37,7 @@ test('readSteps skips a partial last line and a missing file', () => {
   const home = tmp();
   assert.deepEqual(readSteps(home), []);
   fs.mkdirSync(path.join(home, 'log'));
-  fs.writeFileSync(path.join(home, 'log', 'steps.jsonl'), '{"ts":"t","event":"tool"}\nnull\n{"ts":"t","ev');
+  fs.writeFileSync(path.join(home, 'log', 'steps.jsonl'), '{"ts":"t","event":"tool"}\nnull\n{"foo":1}\n[1]\n{"event":5,"ts":"x"}\n{"event":"tool"}\n{"ts":"t","ev');
   assert.deepEqual(readSteps(home), [{ ts: 't', event: 'tool' }]);
 });
 
@@ -65,6 +65,11 @@ test('transcriptTokens sums main and subagent usage', () => {
 test('transcriptTokens counts each message id once', () => {
   const file = transcript([assistant(2, 7, 50, 3, 'm1'), assistant(2, 7, 50, 3, 'm1'), assistant(1, 1, 0, 0, 'm2')]);
   assert.deepEqual(transcriptTokens(file).main, { input: 3, output: 8, cacheRead: 50, cacheWrite: 3 });
+});
+
+test('transcriptTokens counts non-numeric usage as 0', () => {
+  const file = transcript([assistant(2, '12' as unknown as number, 5, 0), assistant(1, 4, 0, 0)]);
+  assert.deepEqual(transcriptTokens(file).main, { input: 3, output: 4, cacheRead: 5, cacheWrite: 0 });
 });
 
 test('transcriptTokens tolerates a missing transcript', () => {
