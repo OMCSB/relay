@@ -44,7 +44,28 @@ test('basic fixture reduces init, tool call, text reply, and result', () => {
 });
 
 test('subagent fixture tracks agent and attaches parent_tool_use_id to child tools', () => {
-  const { state, events } = foldFixture('subagent');
+  const events = loadFixture('subagent');
+  let state = initialState();
+  let sawAsyncLaunch = false;
+  events.forEach((event, index) => {
+    state = reduce(state, event, (index + 1) * 100, SETTINGS_PATH);
+    if (
+      event !== null &&
+      typeof event === 'object' &&
+      'type' in event &&
+      event.type === 'user' &&
+      'tool_use_result' in event &&
+      event.tool_use_result !== null &&
+      typeof event.tool_use_result === 'object' &&
+      'isAsync' in event.tool_use_result &&
+      event.tool_use_result.isAsync === true
+    ) {
+      assert.equal(state.agents.length, 1);
+      assert.equal(state.agents[0].state, 'running');
+      sawAsyncLaunch = true;
+    }
+  });
+  assert.ok(sawAsyncLaunch, 'expected an async subagent launch tool_result in subagent fixture');
   assert.equal(state.status, 'ready');
   assert.equal(state.agents.length, 1);
   assert.equal(state.agents[0].role, 'general-purpose');
@@ -114,4 +135,83 @@ test('garbage and unknown events only update lastEventMs', () => {
   assert.deepEqual(reduce(base, 'not an object', 0, SETTINGS_PATH), { ...base, lastEventMs: 0 });
   assert.deepEqual(reduce(base, { type: 'unknown' }, 0, SETTINGS_PATH), { ...base, lastEventMs: 0 });
   assert.deepEqual(reduce(base, null, 42, SETTINGS_PATH), { ...base, lastEventMs: 42 });
+});
+
+test('assistant text events with different message ids and a result between them produce separate items', () => {
+  let state = initialState();
+  state = reduce(
+    state,
+    {
+      type: 'assistant',
+      message: { id: 'msg_1', content: [{ type: 'text', text: 'DONE.' }] },
+    },
+    100,
+    SETTINGS_PATH,
+  );
+  state = reduce(state, { type: 'result' }, 200, SETTINGS_PATH);
+  state = reduce(
+    state,
+    {
+      type: 'assistant',
+      message: { id: 'msg_2', content: [{ type: 'text', text: 'The subagent ran.' }] },
+    },
+    300,
+    SETTINGS_PATH,
+  );
+
+  const textItems = state.items.filter((item) => item.kind === 'text');
+  assert.equal(textItems.length, 2);
+  assert.equal(textItems[0].text, 'DONE.');
+  assert.equal(textItems[1].text, 'The subagent ran.');
+});
+
+test('denied Bash command with wildcard adds pattern note after rule', () => {
+  let state = initialState();
+  state = reduce(
+    state,
+    {
+      type: 'result',
+      permission_denials: [
+        {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_wild',
+          tool_input: { command: 'rm *.log' },
+        },
+      ],
+    },
+    100,
+    SETTINGS_PATH,
+  );
+
+  assert.deepEqual(state.denials[0], { tool: 'Bash', rule: 'Bash(rm *.log)' });
+  const notice = state.items.find((item) => item.kind === 'notice');
+  assert.ok(notice);
+  assert.ok(notice.text.includes('Bash(rm *.log) (matches as a pattern)'));
+  assert.ok(notice.text.includes(SETTINGS_PATH));
+});
+
+test('status is not clobbered by repeated init or assistant events while stopping', () => {
+  const working: ChatState = { ...initialState(), status: 'working' };
+  const afterInit = reduce(
+    working,
+    { type: 'system', subtype: 'init', session_id: 's1', model: 'm1' },
+    100,
+    SETTINGS_PATH,
+  );
+  assert.equal(afterInit.status, 'working');
+
+  const stopping: ChatState = { ...initialState(), status: 'stopping' };
+  const afterAssistant = reduce(
+    stopping,
+    {
+      type: 'assistant',
+      message: { id: 'msg_stop', content: [{ type: 'text', text: 'still going' }] },
+    },
+    200,
+    SETTINGS_PATH,
+  );
+  assert.equal(afterAssistant.status, 'stopping');
+
+  const afterResult = reduce(afterAssistant, { type: 'result' }, 300, SETTINGS_PATH);
+  assert.equal(afterResult.status, 'ready');
 });

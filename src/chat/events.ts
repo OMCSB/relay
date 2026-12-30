@@ -23,7 +23,7 @@ export interface Agent {
 
 export type Item =
   | { kind: 'user'; text: string; queued?: boolean }
-  | { kind: 'text'; text: string; parent?: string }
+  | { kind: 'text'; text: string; parent?: string; messageId?: string }
   | { kind: 'tool'; id: string }
   | { kind: 'notice'; text: string; tone: 'muted' | 'danger' };
 
@@ -115,7 +115,7 @@ export function reduce(
           ...state,
           sessionId: typeof event.session_id === 'string' ? event.session_id : state.sessionId,
           model: typeof event.model === 'string' ? event.model : state.model,
-          status: 'ready',
+          status: state.status === 'starting' ? 'ready' : state.status,
           lastEventMs: nowMs,
         };
       }
@@ -142,6 +142,7 @@ export function reduce(
       if (!content) return { ...state, lastEventMs: nowMs };
 
       const parent = typeof event.parent_tool_use_id === 'string' ? event.parent_tool_use_id : undefined;
+      const messageId = message && typeof message.id === 'string' ? message.id : undefined;
       let status = state.status;
       let items = state.items;
       let tools = state.tools;
@@ -151,15 +152,24 @@ export function reduce(
         if (!isRecord(block) || typeof block.type !== 'string') continue;
 
         if (block.type === 'text' && typeof block.text === 'string') {
-          status = 'working';
+          if (status !== 'stopping') status = 'working';
           const last = items.at(-1);
-          if (last && last.kind === 'text' && last.parent === parent) {
+          if (
+            last &&
+            last.kind === 'text' &&
+            last.parent === parent &&
+            messageId !== undefined &&
+            last.messageId === messageId
+          ) {
             items = items.slice();
             items[items.length - 1] = { ...last, text: last.text + block.text };
           } else {
-            const item: Item = parent
-              ? { kind: 'text', text: block.text, parent }
-              : { kind: 'text', text: block.text };
+            const item: Item = {
+              kind: 'text',
+              text: block.text,
+              ...(parent ? { parent } : {}),
+              ...(messageId !== undefined ? { messageId } : {}),
+            };
             items = [...items, item];
           }
           if (parent && block.text.length > 0) {
@@ -171,7 +181,7 @@ export function reduce(
           typeof block.id === 'string' &&
           typeof block.name === 'string'
         ) {
-          status = 'working';
+          if (status !== 'stopping') status = 'working';
           const summary = summarizeInput(block.input);
           if (!(block.id in tools)) {
             const row: ToolRow = {
@@ -271,6 +281,12 @@ export function reduce(
         for (const entry of event.permission_denials) {
           if (!isRecord(entry) || typeof entry.tool_name !== 'string') continue;
           const rule = allowRule(entry.tool_name, entry.tool_input);
+          const command =
+            isRecord(entry.tool_input) && typeof entry.tool_input.command === 'string'
+              ? entry.tool_input.command
+              : '';
+          const patternNote =
+            entry.tool_name === 'Bash' && command.includes('*') ? ' (matches as a pattern)' : '';
           if (typeof entry.tool_use_id === 'string' && tools[entry.tool_use_id]) {
             const existing = tools[entry.tool_use_id];
             tools = {
@@ -287,7 +303,7 @@ export function reduce(
             ...items,
             {
               kind: 'notice',
-              text: `Permission denied: ${rule}. Add to ${settingsPath} to allow.`,
+              text: `Permission denied: ${rule}${patternNote}. Add to ${settingsPath} to allow.`,
               tone: 'danger',
             },
           ];
