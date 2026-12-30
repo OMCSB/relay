@@ -126,8 +126,11 @@ export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], no
     return { kind: 'handover', account: a, label: line(named('Antigravity', a), quotas, 'handover note') };
   });
 
-  const resets = [row(from)?.short, row(from)?.long].flatMap((w) => (w && w.resetsAt > nowS ? [w.resetsAt] : []));
-  const until = resets.length ? formatReset(Math.min(...resets), nowS) : 'n/a';
+  const pending = [row(from)?.short, row(from)?.long].filter((w): w is Window => !!w && w.resetsAt > nowS);
+  // An exhausted window blocks until its own reset, so every one of them has to pass.
+  const exhausted = pending.filter((w) => w.pct >= 98).map((w) => w.resetsAt);
+  const resetsAt = exhausted.length ? Math.max(...exhausted) : Math.min(...pending.map((w) => w.resetsAt));
+  const until = pending.length ? formatReset(resetsAt, nowS) : 'n/a';
   return [...claude, ...codex, ...agy, { kind: 'wait', label: `Wait until ${until}` }];
 }
 

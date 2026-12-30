@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pickOption } from '../src/ask.ts';
+import { parseChoice, pickOption } from '../src/ask.ts';
 import type { Account, Config } from '../src/config.ts';
 import type { Step } from '../src/log.ts';
 import { findSession, handoverPath, renderMenu, takeoverDue, takeoverOptions } from '../src/takeover.ts';
@@ -176,6 +176,28 @@ test('renderMenu numbers the options under the reason', () => {
 });
 
 test('pickOption gives nothing without a terminal', async () => {
+  const { isTTY } = process.stdin;
   process.stdin.isTTY = false;
-  assert.equal(await pickOption('Pick', 3), undefined);
+  try {
+    assert.equal(await pickOption('Pick', 3), undefined);
+  } finally {
+    process.stdin.isTTY = isTTY;
+  }
+});
+
+test('parseChoice accepts only a number in range', () => {
+  for (const answer of ['', 'x', '1.5', '0', '4']) assert.equal(parseChoice(answer, 3), undefined);
+  assert.equal(parseChoice(' 2 ', 3), 2);
+});
+
+test('wait lasts until every exhausted window has reset', () => {
+  const wait = (short: ReturnType<typeof w>, long: ReturnType<typeof w>) =>
+    takeoverOptions(cfg, main, [{ id: 'claude/default', short, long }], now).at(-1)?.label;
+  const h5 = now + 5 * 3600; // 13:00
+  const d3 = now + 3 * 86400; // Mon 18 Jan 08:00
+  assert.equal(wait(w(100, h5), w(99, d3)), 'Wait until Mon 18 Jan 08:00');
+  assert.equal(wait(w(99, d3), w(100, h5)), 'Wait until Mon 18 Jan 08:00');
+  assert.equal(wait(w(10, h5), w(20, d3)), 'Wait until 13:00');
+  assert.equal(wait(w(10, h5), w(99, d3)), 'Wait until Mon 18 Jan 08:00');
+  assert.equal(wait(w(100, now), w(20, d3)), 'Wait until Mon 18 Jan 08:00');
 });
