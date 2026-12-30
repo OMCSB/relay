@@ -33,7 +33,7 @@ const USAGE = `Usage:
   relay log [--session <id>] [--all]`;
 
 function printReport(report: SyncReport): void {
-  for (const { target, result } of report) console.log(`${target}: ${result}`);
+  for (const { target, result, note } of report) console.log(`${target}: ${result}${note ? ` (${note})` : ''}`);
 }
 
 function requireAccounts(cfg: Config): boolean {

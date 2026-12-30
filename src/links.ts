@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export type Ask = (question: string, detail: string) => Promise<boolean>;
-export type LinkResult = 'created' | 'ok' | 'replaced' | 'skipped';
+export type LinkResult = 'created' | 'ok' | 'replaced' | 'skipped' | 'written' | 'removed';
 
 export async function ensureLink(target: string, source: string, ask: Ask, now = new Date()): Promise<LinkResult> {
   if (!fs.existsSync(source)) throw new Error(`Missing source: ${source}`);
