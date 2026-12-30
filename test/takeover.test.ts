@@ -224,27 +224,59 @@ function accountDirs() {
 
 test('copySession copies the transcript and its folder', () => {
   const { from, to, transcript, target } = accountDirs();
-  assert.equal(copySession(transcript, from, to), target);
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'copied' });
   assert.equal(fs.readFileSync(target, 'utf8'), 'main');
   assert.equal(fs.readFileSync(path.join(to, 'projects', 'p', 's1', 'subagents', 'agent-1.jsonl'), 'utf8'), 'sub');
   assert.equal(fs.readFileSync(transcript, 'utf8'), 'main');
 });
 
-test('copySession never overwrites', () => {
-  const { from, to, transcript, target } = accountDirs();
-  const sub = path.join(to, 'projects', 'p', 's1', 'subagents', 'agent-1.jsonl');
-  fs.mkdirSync(path.dirname(sub), { recursive: true });
-  fs.writeFileSync(target, 'theirs');
-  fs.writeFileSync(sub, 'theirs too');
-  assert.equal(copySession(transcript, from, to), target);
-  assert.equal(fs.readFileSync(target, 'utf8'), 'theirs');
-  assert.equal(fs.readFileSync(sub, 'utf8'), 'theirs too');
+const backups = (file: string) =>
+  fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(`${path.basename(file)}.relay-bak-`));
+const targetSub = (to: string) => path.join(to, 'projects', 'p', 's1', 'subagents', 'agent-1.jsonl');
+
+function existing(main: string, sub: string) {
+  const dirs = accountDirs();
+  fs.mkdirSync(path.dirname(targetSub(dirs.to)), { recursive: true });
+  fs.writeFileSync(dirs.target, main);
+  fs.writeFileSync(targetSub(dirs.to), sub);
+  return dirs;
+}
+
+test('a stale target copy is backed up and updated', () => {
+  const { from, to, transcript, target } = existing('ma', 's');
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'updated' });
+  for (const [file, fresh, old] of [[target, 'main', 'ma'], [targetSub(to), 'sub', 's']]) {
+    assert.equal(fs.readFileSync(file, 'utf8'), fresh);
+    const [backup, ...rest] = backups(file);
+    assert.match(backup, /\.relay-bak-\d{14}$/);
+    assert.equal(rest.length, 0);
+    assert.equal(fs.readFileSync(path.join(path.dirname(file), backup), 'utf8'), old);
+  }
+});
+
+test('a diverged target is left alone and reported', () => {
+  // Longer than the source and different from it.
+  for (const theirs of ['main and more', 'mb']) {
+    const { from, to, transcript, target } = existing(theirs, theirs);
+    assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'diverged' });
+    for (const file of [target, targetSub(to)]) {
+      assert.equal(fs.readFileSync(file, 'utf8'), theirs);
+      assert.deepEqual(backups(file), []);
+    }
+  }
+});
+
+test('an identical target reports same', () => {
+  const { from, to, transcript, target } = existing('main', 'sub');
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'same' });
+  assert.deepEqual(backups(target), []);
+  assert.deepEqual(backups(targetSub(to)), []);
 });
 
 test('copySession accepts accounts that share projects', () => {
   const { from, to, transcript, target } = accountDirs();
   fs.symlinkSync(path.join(from, 'projects'), path.join(to, 'projects'));
-  assert.equal(copySession(transcript, from, to), target);
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'same' });
   assert.equal(fs.readFileSync(target, 'utf8'), 'main');
 });
 

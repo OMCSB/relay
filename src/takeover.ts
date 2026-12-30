@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountId, type Account, type Config } from './config.ts';
+import { stamp } from './links.ts';
 import type { Step } from './log.ts';
 import { formatReset, type UsageRow, type Window } from './usage.ts';
 
@@ -139,8 +140,36 @@ export function renderMenu(from: Account, due: Due, options: Option[]): string {
   return [`Claude (${from.name}) ${due.detail}.`, 'Continue this task on:', ...lines].join('\n');
 }
 
-// Never overwrites: what the target account already has stays as it is.
-export function copySession(transcript: string, fromDir: string, toDir: string): string {
+export type CopyStatus = 'copied' | 'same' | 'updated' | 'diverged';
+
+// Transcripts are append-only, so a target that is a prefix of the source is merely stale.
+function copyFile(source: string, target: string): CopyStatus {
+  const current = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!current) {
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    return 'copied';
+  }
+  if (!current.isFile()) return 'diverged';
+  const next = fs.readFileSync(source);
+  const old = fs.readFileSync(target);
+  if (next.equals(old)) return 'same';
+  if (!next.subarray(0, old.length).equals(old)) return 'diverged';
+  const backup = `${target}.relay-bak-${stamp(new Date())}`;
+  // rename would silently clobber an earlier backup made in the same second.
+  if (fs.lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`Backup already exists: ${backup}`);
+  fs.renameSync(target, backup);
+  try {
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    fs.renameSync(backup, target);
+    throw error;
+  }
+  return 'updated';
+}
+
+// Never destroys: a stale file is backed up before the update, a diverged one stays as it is.
+export function copySession(transcript: string, fromDir: string, toDir: string): { path: string; status: CopyStatus } {
   const rel = path.relative(path.join(fromDir, 'projects'), transcript);
   const parts = rel.split(path.sep);
   if (parts.length !== 2 || parts[0] === '..' || !rel.endsWith('.jsonl')) {
@@ -149,18 +178,19 @@ export function copySession(transcript: string, fromDir: string, toDir: string):
   const target = path.join(toDir, 'projects', rel);
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   // Accounts can share one projects folder through a symlink: nothing to copy then.
-  if (fs.realpathSync(path.dirname(target)) === fs.realpathSync(path.dirname(transcript))) return target;
+  if (fs.realpathSync(path.dirname(target)) === fs.realpathSync(path.dirname(transcript))) {
+    return { path: target, status: 'same' };
+  }
   // Transcript last, so an interrupted copy does not leave a session without its subagents.
   const dir = transcript.replace(/\.jsonl$/, '');
   if (fs.existsSync(dir)) {
-    fs.cpSync(dir, target.replace(/\.jsonl$/, ''), { recursive: true, force: false, errorOnExist: false });
+    for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const source = path.join(entry.parentPath, entry.name);
+      copyFile(source, path.join(target.replace(/\.jsonl$/, ''), path.relative(dir, source)));
+    }
   }
-  try {
-    fs.copyFileSync(transcript, target, fs.constants.COPYFILE_EXCL);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-  }
-  return target;
+  return { path: target, status: copyFile(transcript, target) };
 }
 
 function summarise(transcript: string | undefined) {

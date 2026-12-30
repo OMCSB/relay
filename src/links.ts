@@ -43,7 +43,7 @@ export async function ensureLink(target: string, source: string, ask: Ask, now =
   return 'replaced';
 }
 
-function stamp(d: Date): string {
+export function stamp(d: Date): string {
   const parts = [d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
   return d.getFullYear() + parts.map((n) => String(n).padStart(2, '0')).join('');
 }
