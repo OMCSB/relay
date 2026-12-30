@@ -358,7 +358,10 @@ function buildTranscriptRows(
       h(
         Text,
         { key: 'e-meta', dimColor: true },
-        `   ${[account, state.model, folder].filter(Boolean).join(ascii ? ' | ' : ' · ')}`,
+        `   ${[account, state.model, folder]
+          .filter((s): s is string => Boolean(s))
+          .map(clean)
+          .join(ascii ? ' | ' : ' · ')}`,
       ),
     );
     emptyRows.push(h(Text, { key: 'e-sp1' }, ''));
@@ -524,6 +527,7 @@ function renderAgentSummary(
   const running = agents.find((a) => a.state === 'running');
   const hasFailed = agents.some((a) => a.state === 'failed');
   const hasCancelled = agents.some((a) => a.state === 'cancelled');
+  // shortcut: summary glyph ranks running above failed
   const lead = running
     ? spinnerGlyph(nowMs, running.startedMs, ascii)
     : hasFailed

@@ -192,7 +192,7 @@ test('denied Bash command with wildcard or shell operator omits copyable rule an
     assert.equal(notice.text.includes('allow with'), false);
   }
 
-  // Exact command with newline collapses to one line
+  // Command with newline omits copyable rule and collapses newlines for display
   let state = initialState();
   state = reduce(
     state,
@@ -220,8 +220,10 @@ test('denied Bash command with wildcard or shell operator omits copyable rule an
   );
   const notice = state.items.find((item) => item.kind === 'notice');
   assert.ok(notice);
-  assert.equal(notice.text, `allow with "Bash(echo hi)" in ${SETTINGS_PATH}`);
+  assert.equal(notice.text, `denied: echo hi — add a matching allow rule in ${SETTINGS_PATH}`);
+  assert.equal(notice.text.includes('allow with'), false);
   assert.equal(notice.text.includes('\n'), false);
+  assert.equal(notice.text.includes('\r'), false);
 });
 
 test('status is not clobbered by repeated init or assistant events while stopping', () => {
@@ -247,7 +249,7 @@ test('status is not clobbered by repeated init or assistant events while stoppin
   assert.equal(afterAssistant.status, 'stopping');
 
   const afterResult = reduce(afterAssistant, { type: 'result' }, 300, SETTINGS_PATH);
-  assert.equal(afterResult.status, 'ready');
+  assert.equal(afterResult.status, 'stopping');
 });
 
 test('cancelRunning marks running tools and agents cancelled with endedMs without touching finished rows', () => {

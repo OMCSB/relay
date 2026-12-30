@@ -63,13 +63,13 @@ function firstString(obj: Record<string, unknown>, keys: string[]): string {
 }
 
 const MAX_TOOL_OUTPUT_BYTES = 64 * 1024;
-const UNEXACT_BASH_RE = /\*|&&|\|\||;|\||\$\(|`|>|</;
+const UNEXACT_BASH_RE = /\*|&&|\|\||;|\||\$\(|`|>|<|[\r\n]/;
 
 function oneLine(s: string): string {
   return s.replace(/[\r\n]+/g, ' ');
 }
 
-// shortcut: keeps last 64 KiB per tool, raise if users need full logs
+// shortcut: 64 KiB output cap may exceed by a few bytes at a UTF-8 boundary
 function capOutput(output: string): string {
   if (Buffer.byteLength(output, 'utf8') <= MAX_TOOL_OUTPUT_BYTES) return output;
   const buf = Buffer.from(output, 'utf8');
@@ -204,6 +204,7 @@ export function reduce(
       }
 
       if (se.type === 'content_block_delta') {
+        // shortcut: multi-block streamed messages keep only the last block until finalized
         const delta = isRecord(se.delta) ? se.delta : undefined;
         if (!delta || delta.type !== 'text_delta' || typeof delta.text !== 'string') {
           return { ...state, lastEventMs: nowMs };
@@ -401,11 +402,12 @@ export function reduce(
         for (const entry of event.permission_denials) {
           if (!isRecord(entry) || typeof entry.tool_name !== 'string') continue;
           const rule = allowRule(entry.tool_name, entry.tool_input);
-          const command =
+          const rawCommand =
             isRecord(entry.tool_input) && typeof entry.tool_input.command === 'string'
-              ? oneLine(entry.tool_input.command.trim())
+              ? entry.tool_input.command.trim()
               : '';
-          const unexactBash = entry.tool_name === 'Bash' && UNEXACT_BASH_RE.test(command);
+          const command = oneLine(rawCommand);
+          const unexactBash = entry.tool_name === 'Bash' && UNEXACT_BASH_RE.test(rawCommand);
           const noticeText = unexactBash
             ? `denied: ${command} — add a matching allow rule in ${settingsPath}`
             : `allow with "${oneLine(rule)}" in ${settingsPath}`;
@@ -432,7 +434,14 @@ export function reduce(
         }
       }
 
-      return { ...state, status: 'ready', items, tools, denials, lastEventMs: nowMs };
+      return {
+        ...state,
+        status: state.status === 'stopping' ? 'stopping' : 'ready',
+        items,
+        tools,
+        denials,
+        lastEventMs: nowMs,
+      };
     }
 
     return { ...state, lastEventMs: nowMs };

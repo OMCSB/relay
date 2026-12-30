@@ -420,6 +420,22 @@ test('untrusted ESC sequences and OSC 8 hyperlinks are stripped at render bounda
   assert.equal(/\x1b/.test(contentLine.slice(0, contentLine.indexOf('link') + 4)), false);
 });
 
+test('empty state sanitizes model, account, and folder against OSC 8 escape sequences', () => {
+  const { raw } = renderView({
+    state: {
+      ...initialState(),
+      model: '\x1b]8;;https://evil.example\x07opus\x1b]8;;\x07',
+    },
+    account: 'claude/default',
+    folder: '~/Github/relay',
+    env: { NO_COLOR: '1' },
+  });
+  const metaLine = raw.split('\n').find((l) => l.includes('opus')) ?? '';
+  assert.ok(metaLine.length > 0);
+  assert.equal(/\x1b\]|\x07/.test(raw), false, `Found OSC/BEL in frame: ${JSON.stringify(raw)}`);
+  assert.equal(/\x1b/.test(metaLine.slice(0, metaLine.indexOf('opus') + 4)), false);
+});
+
 test('narrow agent summary lead glyph reflects failed, cancelled, or done', () => {
   const makeAgent = (id: string, state: 'done' | 'failed' | 'cancelled') => ({
     id,

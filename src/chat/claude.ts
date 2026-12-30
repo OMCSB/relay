@@ -42,7 +42,6 @@ export function startClaude(
     cwd: opts.cwd,
     env: launchEnv(cfg, account, opts.env ?? process.env),
     stdio: ['pipe', 'pipe', 'pipe'],
-    detached: true,
   });
 
   let exited = false;
@@ -54,19 +53,14 @@ export function startClaude(
     closeResolve = resolve;
   });
 
-  const killGroup = (signal: NodeJS.Signals) => {
-    const pid = child.pid;
-    if (pid === undefined) return;
+  const hasExited = () => exited || child.exitCode !== null || child.signalCode !== null;
+
+  const signalChild = (signal: NodeJS.Signals) => {
+    if (hasExited()) return;
     try {
-      process.kill(-pid, signal);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ESRCH') {
-        try {
-          child.kill(signal);
-        } catch {
-          // Ignore if process already exited.
-        }
-      }
+      child.kill(signal);
+    } catch {
+      // Ignore if process already exited.
     }
   };
 
@@ -132,7 +126,7 @@ export function startClaude(
     finish(code);
   });
 
-  const isAlive = () => !exited && child.exitCode === null && child.signalCode === null;
+  const isAlive = () => !hasExited();
 
   return {
     send(text: string) {
@@ -145,12 +139,12 @@ export function startClaude(
       }
     },
     interrupt() {
-      if (!isAlive()) return;
-      killGroup('SIGINT');
+      signalChild('SIGINT');
     },
     stop(): Promise<void> {
+      // shortcut: SIGTERM-ignoring descendants may outlive stop()
       if (stopPromise) return stopPromise;
-      if (exited) return Promise.resolve();
+      if (hasExited()) return Promise.resolve();
       stopPromise = (async () => {
         try {
           if (!child.stdin.destroyed && !child.stdin.writableEnded) {
@@ -159,7 +153,7 @@ export function startClaude(
         } catch {
           // Ignore errors closing stdin.
         }
-        killGroup('SIGTERM');
+        signalChild('SIGTERM');
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timedOut = new Promise<'timeout'>((resolve) => {
           timer = setTimeout(() => resolve('timeout'), 2000);
@@ -171,7 +165,7 @@ export function startClaude(
         ]);
         if (timer) clearTimeout(timer);
         if (outcome === 'timeout') {
-          killGroup('SIGKILL');
+          signalChild('SIGKILL');
           await closePromise;
         }
       })();

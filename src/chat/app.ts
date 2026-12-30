@@ -79,6 +79,17 @@ function isResultEvent(event: unknown): boolean {
   );
 }
 
+function isBackgroundResult(event: unknown): boolean {
+  if (!isResultEvent(event)) return false;
+  const origin = (event as Record<string, unknown>).origin;
+  return (
+    origin !== null &&
+    typeof origin === 'object' &&
+    !Array.isArray(origin) &&
+    (origin as Record<string, unknown>).kind === 'task-notification'
+  );
+}
+
 function isItemVisible(state: ChatState, expanded: Set<string>, idx: number): boolean {
   const item = state.items[idx];
   if (!item) return false;
@@ -212,23 +223,26 @@ export function App(props: AppProps): React.ReactElement {
             commitState(next, true);
             return;
           }
-          if (!activeTurnRef.current) {
+          if (isBackgroundResult(event) && activeTurnRef.current) {
             commitState({ ...next, status: prevStatus }, true);
             return;
           }
+          const hadActiveTurn = activeTurnRef.current;
           activeTurnRef.current = false;
-          const qIdx = next.items.findIndex((item) => item.kind === 'user' && item.queued);
-          if (qIdx !== -1) {
-            const proc = procRef.current;
-            if (proc && proc.alive) {
-              const queuedItem = next.items[qIdx] as { kind: 'user'; text: string; queued?: boolean };
-              const items = next.items.slice();
-              items[qIdx] = { kind: 'user', text: queuedItem.text };
-              activeTurnRef.current = true;
-              next = { ...next, status: 'working', items, lastEventMs: t };
-              commitState(next, true);
-              proc.send(queuedItem.text);
-              return;
+          if (hadActiveTurn) {
+            const qIdx = next.items.findIndex((item) => item.kind === 'user' && item.queued);
+            if (qIdx !== -1) {
+              const proc = procRef.current;
+              if (proc && proc.alive) {
+                const queuedItem = next.items[qIdx] as { kind: 'user'; text: string; queued?: boolean };
+                const items = next.items.slice();
+                items[qIdx] = { kind: 'user', text: queuedItem.text };
+                activeTurnRef.current = true;
+                next = { ...next, status: 'working', items, lastEventMs: t };
+                commitState(next, true);
+                proc.send(queuedItem.text);
+                return;
+              }
             }
           }
           commitState(next, true);
@@ -659,14 +673,18 @@ export async function runChat(
       try {
         await activeProc?.stop();
       } finally {
-        instance.unmount();
-        removeListeners();
+        try {
+          instance.unmount();
+        } finally {
+          removeListeners();
+        }
       }
     })();
     return shutdownPromise;
   };
 
   const onFatal = (err: unknown) => {
+    if (shutdownPromise) return;
     void shutdown().finally(() => {
       process.nextTick(() => {
         throw err;
@@ -674,11 +692,13 @@ export async function runChat(
     });
   };
   const onSigTerm = () => {
+    if (shutdownPromise) return;
     void shutdown().finally(() => {
       process.exit(0);
     });
   };
   const onSigHup = () => {
+    if (shutdownPromise) return;
     void shutdown().finally(() => {
       process.exit(0);
     });
@@ -710,8 +730,8 @@ export async function runChat(
 
   process.once('uncaughtException', onFatal);
   process.once('unhandledRejection', onFatal);
-  process.once('SIGTERM', onSigTerm);
-  process.once('SIGHUP', onSigHup);
+  process.on('SIGTERM', onSigTerm);
+  process.on('SIGHUP', onSigHup);
 
   try {
     await instance.waitUntilExit();

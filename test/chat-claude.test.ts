@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -198,19 +199,16 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-test('startClaude stop() kills child and its descendant even when SIGINT is ignored', { timeout: 5000 }, async (t) => {
+test('startClaude stop() kills child even when SIGINT is ignored', { timeout: 5000 }, async (t) => {
   const script = `#!/usr/bin/env node
-const { spawn } = require('node:child_process');
 process.on('SIGINT', () => {});
-const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
-process.stdout.write(JSON.stringify({ type: 'pids', parent: process.pid, child: child.pid }) + '\\n');
+process.stdout.write(JSON.stringify({ type: 'pid', pid: process.pid }) + '\\n');
 setInterval(() => {}, 1000);
 `;
   const { tmp, env, account, cfg, cleanup } = makeTempBin(script);
   t.after(cleanup);
 
-  let parentPid = 0;
-  let childPid = 0;
+  let pid = 0;
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -220,10 +218,9 @@ setInterval(() => {}, 1000);
     cwd: tmp,
     env,
     onEvent(e) {
-      const ev = e as { type?: string; parent?: number; child?: number };
-      if (ev.type === 'pids' && ev.parent && ev.child) {
-        parentPid = ev.parent;
-        childPid = ev.child;
+      const ev = e as { type?: string; pid?: number };
+      if (ev.type === 'pid' && ev.pid) {
+        pid = ev.pid;
         resolveReady();
       }
     },
@@ -231,25 +228,54 @@ setInterval(() => {}, 1000);
   });
 
   t.after(() => {
-    for (const pid of [parentPid, childPid]) {
-      if (pid && isPidAlive(pid)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Already dead.
-        }
+    if (pid && isPidAlive(pid)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Already dead.
       }
     }
   });
 
   await ready;
-  assert.equal(isPidAlive(parentPid), true);
-  assert.equal(isPidAlive(childPid), true);
+  assert.equal(isPidAlive(pid), true);
 
   await proc.stop();
   assert.equal(proc.alive, false);
-  assert.equal(isPidAlive(parentPid), false);
-  assert.equal(isPidAlive(childPid), false);
+  assert.equal(isPidAlive(pid), false);
+});
+
+test('startClaude stop() never calls kill after child has exited', { timeout: 5000 }, async (t) => {
+  const script = `#!/usr/bin/env node
+process.exit(0);
+`;
+  const { tmp, env, account, cfg, cleanup } = makeTempBin(script);
+  t.after(cleanup);
+
+  const signals: Array<NodeJS.Signals | number | undefined> = [];
+  const origKill = ChildProcess.prototype.kill;
+  ChildProcess.prototype.kill = function (this: ChildProcess, signal?: NodeJS.Signals | number) {
+    signals.push(signal);
+    return origKill.call(this, signal);
+  };
+  t.after(() => {
+    ChildProcess.prototype.kill = origKill;
+  });
+
+  let proc!: ReturnType<typeof startClaude>;
+  await new Promise<void>((resolve) => {
+    proc = startClaude(cfg, account, {
+      cwd: tmp,
+      env,
+      onEvent() {},
+      onExit() {
+        resolve();
+      },
+    });
+  });
+
+  await proc.stop();
+  assert.deepEqual(signals, []);
 });
 
 test('startClaude keeps only the last 4 KiB of stderr', async (t) => {

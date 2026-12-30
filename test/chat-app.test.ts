@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { render } from 'ink';
 import React from 'react';
 import { App, runChat } from '../src/chat/app.ts';
@@ -581,6 +585,138 @@ test('status stays stopping after interrupt when result arrives before onExit', 
     c.exit(130);
     await tick(30);
     assert.doesNotMatch(app.stdout.latestFrame(), /Stopping\.\.\./);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('second SIGTERM during shutdown does not exit before stop() resolves', { timeout: 5000 }, async () => {
+  const script = `
+    import { PassThrough } from 'node:stream';
+    import { runChat } from './src/chat/app.ts';
+    const cfg = {
+      accounts: [{ provider: 'claude', name: 'default', dir: '/tmp/claude-test' }],
+      warnPercent: 90,
+      shareProjects: false,
+    };
+    const stdin = new PassThrough();
+    stdin.isTTY = true;
+    stdin.setRawMode = () => stdin;
+    stdin.ref = () => stdin;
+    stdin.unref = () => stdin;
+    const stdout = new PassThrough();
+    stdout.isTTY = true;
+    stdout.columns = 120;
+    stdout.rows = 30;
+    const stderr = new PassThrough();
+    const start = (_cfg, _account, _opts) => {
+      process.stdout.write('ready\\n');
+      return {
+        send() {},
+        interrupt() {},
+        async stop() {
+          process.stdout.write('stop-start\\n');
+          await new Promise((r) => setTimeout(r, 250));
+          process.stdout.write('stop-done\\n');
+        },
+        get alive() { return true; },
+      };
+    };
+    await runChat(cfg, '/tmp/relay-home', cfg.accounts[0], {}, {
+      start,
+      readUsage: () => undefined,
+      stdin,
+      stdout,
+      stderr,
+    });
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  let sentFirst = false;
+  let sentSecond = false;
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.on('exit', (code, signal) => resolve({ code, signal }));
+  });
+  child.stdout.on('data', (chunk) => {
+    out += chunk.toString('utf8');
+    if (!sentFirst && out.includes('ready')) {
+      sentFirst = true;
+      setTimeout(() => child.kill('SIGTERM'), 30);
+    }
+    if (!sentSecond && out.includes('stop-start')) {
+      sentSecond = true;
+      child.kill('SIGTERM');
+    }
+  });
+  const result = await exited;
+  assert.equal(result.code, 0);
+  assert.equal(result.signal, null);
+  assert.ok(out.includes('stop-start'), `missing stop-start in: ${out}`);
+  assert.ok(out.includes('stop-done'), `missing stop-done in: ${out}`);
+});
+
+test('subagent.jsonl background task-notification result while turn 2 is active does not send queued turn 3', async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const subagentLines = readFileSync(join(here, 'fixtures', 'chat', 'subagent.jsonl'), 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const bgResult = subagentLines.find(
+    (e) =>
+      e.type === 'result' &&
+      typeof e.origin === 'object' &&
+      e.origin !== null &&
+      (e.origin as Record<string, unknown>).kind === 'task-notification',
+  );
+  assert.ok(bgResult, 'expected task-notification result in subagent.jsonl');
+
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-bg2', model: 'claude-opus' });
+    await tick();
+
+    await app.typeText('turn-2');
+    await app.sendKey('\r');
+    await app.typeText('turn-3');
+    await app.sendKey('\r');
+    assert.deepEqual(c.sent, ['turn-2']);
+
+    c.onEvent(bgResult);
+    await tick(30);
+    assert.deepEqual(c.sent, ['turn-2']);
+    assert.match(app.stdout.latestFrame(), /\(queued\)/);
+
+    c.onEvent({ type: 'result' });
+    await tick(30);
+    assert.deepEqual(c.sent, ['turn-2', 'turn-3']);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('background-only assistant text and result with no active turn leaves status ready and next Enter sends', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-bg-only', model: 'claude-opus' });
+    await tick();
+
+    c.onEvent({
+      type: 'assistant',
+      message: { id: 'bg-msg', content: [{ type: 'text', text: 'background update' }] },
+    });
+    c.onEvent({ type: 'result' });
+    await tick(30);
+
+    assert.match(app.stdout.latestFrame(), /ready/);
+    await app.typeText('next-msg');
+    await app.sendKey('\r');
+    assert.deepEqual(c.sent, ['next-msg']);
   } finally {
     app.unmount();
   }
