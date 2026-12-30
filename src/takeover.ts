@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { accountId, type Account, type Config } from './config.ts';
 import type { Step } from './log.ts';
-import type { UsageRow } from './usage.ts';
+import { formatReset, type UsageRow, type Window } from './usage.ts';
 
 export interface Due {
   reason: 'handover' | 'limit';
@@ -81,4 +82,56 @@ export function takeoverDue(
     if (w && w.pct >= 98 && w.resetsAt > nowS) return { reason: 'limit', detail: `${label} at ${Math.floor(w.pct)}%` };
   }
   return undefined;
+}
+
+export interface Option {
+  kind: 'resume' | 'handover' | 'wait';
+  account?: Account;
+  label: string;
+}
+
+function quota(name: string, w: Window | undefined, nowS: number): string {
+  if (!w) return `${name} n/a`;
+  // Past its reset the recorded percent no longer applies.
+  const pct = w.resetsAt <= nowS ? 0 : w.pct;
+  return `${name} ${Math.floor(pct)}%${pct >= 98 ? '!' : ''}`;
+}
+
+export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], nowS: number): Option[] {
+  const row = (a: Account) => rows.find((r) => r.id === accountId(a));
+  const line = (name: string, quotas: string, note: string) => `${name.padEnd(18)} ${quotas}   (${note})`;
+  const both = (a: Account) => `${quota('5h', row(a)?.short, nowS)}  ${quota('7d', row(a)?.long, nowS)}`;
+  const of = (provider: Account['provider']) => cfg.accounts.filter((a) => a.provider === provider);
+  // The tool name is enough until there are two accounts to choose between.
+  const named = (tool: string, a: Account) => (of(a.provider).length > 1 ? `${tool} ${a.name}` : tool);
+
+  const claude = of('claude')
+    .filter((a) => a.name !== from.name)
+    .map((a): Option => {
+      const note = `resumes this conversation; history is sent using ${a.name}`;
+      return { kind: 'resume', account: a, label: line(`Claude ${a.name}`, both(a), note) };
+    });
+  const codex = of('codex').map((a): Option => {
+    return { kind: 'handover', account: a, label: line(named('GPT via Codex', a), both(a), 'handover note, some context lost') };
+  });
+  const agy = of('agy').map((a): Option => {
+    const groups = rows
+      .filter((r) => r.id.startsWith(`${accountId(a)} `))
+      .map((r) => {
+        // The weekly window only shows when it is what blocks the group.
+        const long = r.long && r.long.pct >= 98 && r.long.resetsAt > nowS ? ` ${quota('7d', r.long, nowS)}` : '';
+        return `${r.id.slice(accountId(a).length + 1)} ${quota('5h', r.short, nowS)}${long}`;
+      });
+    const quotas = groups.join(' · ') || quota('5h', undefined, nowS);
+    return { kind: 'handover', account: a, label: line(named('Antigravity', a), quotas, 'handover note') };
+  });
+
+  const resets = [row(from)?.short, row(from)?.long].flatMap((w) => (w && w.resetsAt > nowS ? [w.resetsAt] : []));
+  const until = resets.length ? formatReset(Math.min(...resets), nowS) : 'n/a';
+  return [...claude, ...codex, ...agy, { kind: 'wait', label: `Wait until ${until}` }];
+}
+
+export function renderMenu(from: Account, due: Due, options: Option[]): string {
+  const lines = options.map((o, i) => `  ${i + 1}) ${o.label}`);
+  return [`Claude (${from.name}) ${due.detail}.`, 'Continue this task on:', ...lines].join('\n');
 }

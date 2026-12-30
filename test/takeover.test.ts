@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pickOption } from '../src/ask.ts';
+import type { Account, Config } from '../src/config.ts';
 import type { Step } from '../src/log.ts';
-import { findSession, handoverPath, takeoverDue } from '../src/takeover.ts';
+import { findSession, handoverPath, renderMenu, takeoverDue, takeoverOptions } from '../src/takeover.ts';
+import type { UsageRow } from '../src/usage.ts';
+
+process.env.TZ = 'UTC';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
 const now = 1_800_000_000;
@@ -110,4 +115,67 @@ test('findSession picks the newest session of the account since the start', () =
   const steps = [at(5, 'old'), at(10, 's1'), at(11, 's2'), at(12, 'other', 'b'), at(13, 't', 'a', 'tool')];
   assert.equal(findSession(steps, 'a', 10_000)?.session, 's2');
   assert.equal(findSession(steps, 'a', 12_000), undefined);
+});
+
+const account = (provider: Account['provider'], name: string): Account => ({ provider, name, dir: `/x/${provider}-${name}` });
+const main = account('claude', 'default');
+const cfg: Config = {
+  accounts: [account('agy', 'default'), main, account('codex', 'default'), account('claude', 'devtech')],
+  warnPercent: 90,
+  shareProjects: false,
+};
+const w = (pct: number, resetsAt = now + 3600) => ({ pct, resetsAt });
+const at2150 = now + 13 * 3600 + 50 * 60; // now is 08:00 UTC
+const rows: UsageRow[] = [
+  { id: 'claude/default', short: w(100, at2150), long: w(40, now + 3 * 86400) },
+  { id: 'claude/devtech', short: w(4), long: w(1) },
+  { id: 'codex/default', short: w(3), long: w(7) },
+  { id: 'agy/default gemini', short: w(2), long: w(10) },
+  { id: 'agy/default claude+gpt', short: w(72), long: w(10) },
+];
+
+test('options list claude, then codex and agy, then wait', () => {
+  const options = takeoverOptions(cfg, main, rows, now);
+  assert.deepEqual(options.map((o) => [o.kind, o.account?.provider, o.label]), [
+    ['resume', 'claude', 'Claude devtech     5h 4%  7d 1%   (resumes this conversation; history is sent using devtech)'],
+    ['handover', 'codex', 'GPT via Codex      5h 3%  7d 7%   (handover note, some context lost)'],
+    ['handover', 'agy', 'Antigravity        gemini 5h 2% · claude+gpt 5h 72%   (handover note)'],
+    ['wait', undefined, 'Wait until 21:50'],
+  ]);
+});
+
+test('exhausted windows are marked, reset ones read 0% and missing ones n/a', () => {
+  const labels = takeoverOptions(cfg, main, [
+    { id: 'claude/devtech', short: w(98.4), long: w(100, now) },
+    { id: 'agy/default gemini', short: w(5), long: w(99) },
+    { id: 'agy/default claude+gpt' },
+  ], now).map((o) => o.label);
+  assert.match(labels[0], /5h 98%! {2}7d 0% /);
+  assert.match(labels[1], /5h n\/a {2}7d n\/a /);
+  assert.match(labels[2], /gemini 5h 5% 7d 99%! · claude\+gpt 5h n\/a /);
+  assert.equal(labels[3], 'Wait until n/a');
+  assert.match(takeoverOptions(cfg, main, [{ id: 'agy/default', calls: 3 }], now)[2].label, /^Antigravity +5h n\/a /);
+});
+
+test('two accounts of one tool are told apart by name', () => {
+  const two = { ...cfg, accounts: [main, account('codex', 'default'), account('codex', 'work')] };
+  const labels = takeoverOptions(two, main, [], now).map((o) => o.label);
+  assert.match(labels[0], /^GPT via Codex default /);
+  assert.match(labels[1], /^GPT via Codex work /);
+});
+
+test('renderMenu numbers the options under the reason', () => {
+  const options = [
+    { kind: 'resume' as const, label: 'Claude devtech' },
+    { kind: 'wait' as const, label: 'Wait until 21:50' },
+  ];
+  assert.equal(
+    renderMenu(main, { reason: 'limit', detail: '5h at 98%' }, options),
+    'Claude (default) 5h at 98%.\nContinue this task on:\n  1) Claude devtech\n  2) Wait until 21:50',
+  );
+});
+
+test('pickOption gives nothing without a terminal', async () => {
+  process.stdin.isTTY = false;
+  assert.equal(await pickOption('Pick', 3), undefined);
 });

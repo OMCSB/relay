@@ -153,7 +153,7 @@ export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.no
   });
 }
 
-function formatReset(resetsAt: number, now: number): string {
+export function formatReset(resetsAt: number, now: number): string {
   // toString() is local time with fixed English names: "Sat Jan 02 2027 12:00:00 ..."
   const [day, month, date, , time] = new Date(resetsAt * 1000).toString().split(' ');
   const hm = time.slice(0, 5);

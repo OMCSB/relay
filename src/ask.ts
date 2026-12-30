@@ -21,3 +21,20 @@ export function ttyAsk(): Ask {
     }
   };
 }
+
+// Resolves the 1-based choice; anything else, including Ctrl-C, means no choice.
+export async function pickOption(prompt: string, count: number): Promise<number | undefined> {
+  if (!process.stdin.isTTY) return undefined;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await new Promise<string>((resolve) => {
+      // Ctrl-C and Ctrl-D close the interface and leave question() pending for ever.
+      rl.once('close', () => resolve(''));
+      rl.question(`${prompt} [1-${count}] `).then(resolve, () => resolve(''));
+    });
+    const n = /^\d+$/.test(answer.trim()) ? Number(answer) : 0;
+    return n >= 1 && n <= count ? n : undefined;
+  } finally {
+    rl.close();
+  }
+}
