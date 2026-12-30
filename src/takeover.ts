@@ -95,7 +95,7 @@ export function takeoverDue(
   if (usage?.at === undefined || nowS - usage.at >= 600) return undefined;
   for (const [label, w] of [['5h', usage.short], ['7d', usage.long]] as const) {
     // Past its reset the recorded percent no longer applies.
-    if (w && w.pct >= 98 && (w.resetsAt ?? 0) > nowS) return { reason: 'limit', detail: `${label} at ${Math.floor(w.pct)}%` };
+    if (w && w.pct >= 98 && (w.resetsAt === undefined || w.resetsAt > nowS)) return { reason: 'limit', detail: `${label} at ${Math.floor(w.pct)}%` };
   }
   return undefined;
 }
@@ -109,9 +109,9 @@ export interface Option {
 function quota(name: string, w: Window | undefined, nowS: number): string {
   if (!w) return `${name} n/a`;
   // Past its reset the recorded percent no longer applies.
-  const pct = w.resetsAt !== undefined && w.resetsAt <= nowS ? 0 : w.pct;
-  // Without a reset time a window never counts as exhausted.
-  return `${name} ${Math.floor(pct)}%${pct >= 98 && w.resetsAt !== undefined ? '!' : ''}`;
+  const expired = w.resetsAt !== undefined && w.resetsAt <= nowS;
+  const pct = expired ? 0 : w.pct;
+  return `${name} ${Math.floor(pct)}%${pct >= 98 ? '!' : ''}`;
 }
 
 export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], nowS: number): Option[] {
@@ -136,7 +136,7 @@ export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], no
       .filter((r) => r.id.startsWith(`${accountId(a)} `))
       .map((r) => {
         // The weekly window only shows when it is what blocks the group.
-        const long = r.long && r.long.pct >= 98 && (r.long.resetsAt ?? 0) > nowS ? ` ${quota('7d', r.long, nowS)}` : '';
+        const long = r.long && r.long.pct >= 98 && (r.long.resetsAt === undefined || r.long.resetsAt > nowS) ? ` ${quota('7d', r.long, nowS)}` : '';
         return `${r.id.slice(accountId(a).length + 1)} ${quota('5h', r.short, nowS)}${long}`;
       });
     const quotas = groups.join(' · ') || quota('5h', undefined, nowS);

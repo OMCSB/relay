@@ -403,17 +403,18 @@ test('an injected line after the limit error does not hide it', () => {
   assert.deepEqual(takeoverDue(home, [s], s, undefined, now), { reason: 'limit', detail: text });
 });
 
-test('a window without a reset time is never expired or exhausted', () => {
+test('a full window without a reset time is exhausted, never expired', () => {
   const rows: UsageRow[] = [
     { id: 'claude/default', short: { pct: 100 }, at: now },
     { id: 'claude/devtech', short: { pct: 0 }, long: { pct: 100 } },
     { id: 'agy/default gemini', short: { pct: 40 }, long: { pct: 100 } },
   ];
   const labels = takeoverOptions(cfg, main, rows, now).map((o) => o.label);
-  assert.match(labels[0], /5h 0% {2}7d 100% /);
-  assert.match(labels[2], /gemini 5h 40% {3}\(/);
+  assert.match(labels[0], /5h 0% {2}7d 100%! /);
+  assert.match(labels[2], /gemini 5h 40% 7d 100%! {3}\(/);
   assert.equal(labels[3], 'Wait until n/a');
   const home = tmp();
   const s = session(home);
-  assert.equal(takeoverDue(home, [s], s, rows[0], now), undefined);
+  assert.deepEqual(takeoverDue(home, [s], s, rows[0], now), { reason: 'limit', detail: '5h at 100%' });
+  assert.equal(takeoverDue(home, [s], s, { ...rows[0], at: now - 600 }, now), undefined);
 });

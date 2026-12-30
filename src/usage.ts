@@ -60,20 +60,24 @@ export function readCodexUsage(a: Account): UsageRow {
   try {
     // A session that has not had a reply yet records no limits.
     for (const { file, mtime } of newestRollouts(path.join(a.dir, 'sessions'), 5)) {
-      const lines = fs.readFileSync(file, 'utf8').split('\n');
-      for (let i = lines.length - 1; i >= 0; i--) {
-        // Rollouts run to megabytes, so only parse lines that can match.
-        if (!lines[i].includes('"rate_limits"')) continue;
-        let limits: any;
-        try {
-          limits = findRateLimits(JSON.parse(lines[i]));
-        } catch {
-          continue; // partially written line
+      try {
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+          // Rollouts run to megabytes, so only parse lines that can match.
+          if (!lines[i].includes('"rate_limits"')) continue;
+          let limits: any;
+          try {
+            limits = findRateLimits(JSON.parse(lines[i]));
+          } catch {
+            continue; // partially written line
+          }
+          if (!limits) continue;
+          const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
+          const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
+          if (short || long) return { id, short, long, at: Math.floor(mtime) };
         }
-        if (!limits) continue;
-        const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
-        const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
-        if (short || long) return { id, short, long, at: Math.floor(mtime) };
+      } catch {
+        // One unreadable file must not stop the fallback.
       }
     }
   } catch {

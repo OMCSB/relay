@@ -256,6 +256,10 @@ test('falls back to an older rollout when the newest has no rate_limits', () => 
   add('old', limits(12), 1000);
   add('older', limits(50), 500);
   add('new', '{"type":"message"}', 2000);
+  // A directory cannot be read as a file: it is skipped, not fatal.
+  const broken = path.join(dir, 'sessions', 'rollout-broken.jsonl');
+  fs.mkdirSync(broken);
+  fs.utimesSync(broken, 3000, 3000);
   const row = readCodexUsage(codex(dir));
   assert.equal(row.short?.pct, 12);
   assert.equal(row.at, 1000);
