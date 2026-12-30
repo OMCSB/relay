@@ -17,7 +17,12 @@ export interface Step {
   roleModel?: string;
   description?: string;
   transcript?: string;
+  cwd?: string;
   source?: string;
+  error?: string;
+  from?: string;
+  to?: string;
+  reason?: string;
 }
 
 export interface Tokens {
@@ -48,6 +53,25 @@ export function readSteps(home: string): Step[] {
 
 export function pickSession(steps: Step[], session?: string): string | undefined {
   return session ?? steps.findLast((s) => s.event === 'session')?.session ?? steps.findLast((s) => s.session)?.session;
+}
+
+// A conversation copied to another account is a new session whose lines name the one it came from.
+export function forkParent(transcript: string): string | undefined {
+  try {
+    for (const line of fs.readFileSync(transcript, 'utf8').split('\n')) {
+      if (!line.includes('"forkedFrom"')) continue;
+      try {
+        const id = JSON.parse(line)?.forkedFrom?.sessionId;
+        // The id ends up in file paths.
+        if (typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)) return id;
+      } catch {
+        // partially written line
+      }
+    }
+  } catch {
+    // Missing or unreadable transcript.
+  }
+  return undefined;
 }
 
 function fileTokens(file: string): Tokens | undefined {
@@ -99,6 +123,8 @@ export function transcriptTokens(transcript: string): { main?: Tokens; agents: R
 
 function describe(s: Step): string {
   if (s.event === 'session') return `session ${s.source ?? ''}`.trimEnd();
+  if (s.event === 'takeover') return `takeover ${s.from ?? '-'} -> ${s.to ?? '-'} (${s.reason ?? '-'})`;
+  if (s.event === 'limit' && s.error) return `limit ${s.error}`;
   if (s.event !== 'tool') return s.event.replace('-', ' ');
   const what = s.role ? `${s.tool ?? '-'} -> ${s.role}${s.roleModel ? ` (${s.roleModel})` : ''}` : (s.tool ?? '-');
   return s.outcome && s.outcome !== 'ok' ? `${what} ${s.outcome}` : what;
@@ -107,7 +133,12 @@ function describe(s: Step): string {
 // Log values come from model and tool input: keep them from driving the terminal.
 const printable = (line: string) => line.replace(/\p{Cc}/gu, '');
 
-export function renderLog(steps: Step[], tokens: ReturnType<typeof transcriptTokens> | undefined): string {
+export function renderLog(
+  steps: Step[],
+  tokens: ReturnType<typeof transcriptTokens> | undefined,
+  // The steps whose subagents the totals list.
+  counted = steps,
+): string {
   const lines = steps.map((s) =>
     [
       Number.isNaN(Date.parse(s.ts)) ? '--:--:--' : new Date(s.ts).toTimeString().slice(0, 8),
@@ -120,7 +151,7 @@ export function renderLog(steps: Step[], tokens: ReturnType<typeof transcriptTok
   if (tokens) {
     const total = (t?: Tokens) => (t ? `${t.input} in / ${t.output} out / ${t.cacheRead} cached` : 'n/a');
     const agents = new Map<string, string>();
-    for (const s of steps) {
+    for (const s of counted) {
       if (s.agentId) agents.set(s.agentId, s.agent ?? agents.get(s.agentId) ?? s.agentId);
     }
     lines.push('', `main: ${total(tokens.main)}`);

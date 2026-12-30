@@ -1,9 +1,10 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { main } from '../src/cli.ts';
 
 const cli = path.join(import.meta.dirname, '..', 'src', 'cli.ts');
 
@@ -154,4 +155,212 @@ test('log without a session event prints the newest session, never session-less 
   const out = relay('log').stdout;
   assert.match(out, /Read[\s\S]*Edit/);
   assert.doesNotMatch(out, /Bash/);
+});
+
+// Records each call; a `limit` or `quota` marker file makes the first claude session hit its limit.
+const FAKE = `#!${process.execPath}
+const fs = require('fs');
+const path = require('path');
+const tmp = __dirname;
+const { HOME, RELAY_HOME, CLAUDE_CONFIG_DIR } = process.env;
+const argv = process.argv.slice(2);
+const cmd = path.basename(__filename);
+fs.appendFileSync(path.join(tmp, 'calls'), JSON.stringify({ cmd, argv, dir: CLAUDE_CONFIG_DIR ?? null }) + '\\n');
+if (cmd !== 'claude') process.exit(5);
+const dir = CLAUDE_CONFIG_DIR ?? path.join(HOME, '.claude');
+const account = CLAUDE_CONFIG_DIR ? 'devtech' : 'default';
+const resumed = argv[0] === '--resume';
+const transcript = path.join(dir, 'projects', 'p', 's1.jsonl');
+const steps = path.join(RELAY_HOME, 'log', 'steps.jsonl');
+const step = (event, extra) => fs.appendFileSync(steps, JSON.stringify({ ts: new Date().toISOString(), event, session: 's1', account, provider: 'claude', ...extra }) + '\\n');
+fs.mkdirSync(path.dirname(steps), { recursive: true });
+fs.mkdirSync(path.dirname(transcript), { recursive: true });
+step('session', { transcript, cwd: tmp });
+if (fs.existsSync(path.join(tmp, 'limit')) && (!resumed || fs.existsSync(path.join(tmp, 'again')))) {
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), isApiErrorMessage: true, apiError: 'usage_limit_reached', message: { content: [{ type: 'text', text: 'limit hit' }] } }) + '\\n');
+  step('limit', { error: 'limit hit' });
+  if (fs.existsSync(path.join(tmp, 'note'))) {
+    fs.mkdirSync(path.join(RELAY_HOME, 'handovers'), { recursive: true });
+    fs.writeFileSync(path.join(RELAY_HOME, 'handovers', 's1.md'), 'my note');
+  }
+}
+process.exit(resumed ? 0 : 3);
+`;
+
+function takeoverSetup(t: TestContext, ...markers: string[]) {
+  const s = setup();
+  s.seed('claude/default', 'claude/devtech', 'codex/default', 'agy/default');
+  for (const name of ['claude', 'codex', 'agy']) s.write(path.join(s.tmp, name), FAKE, 0o755);
+  for (const marker of markers) s.write(path.join(s.tmp, marker), '');
+  // collectUsage runs agy from the process PATH, so the real CLIs must be unreachable there too.
+  const { PATH } = process.env;
+  t.after(() => { process.env.PATH = PATH; });
+  process.env.PATH = s.tmp;
+  const out: string[] = [];
+  t.mock.method(console, 'log', (text: string) => out.push(text));
+  const env = { HOME: s.HOME, RELAY_HOME: s.RELAY_HOME, PATH: s.tmp };
+  const prompts: string[] = [];
+  // Picks the menu entries whose labels are given, in order; then nothing.
+  const run = (picks: string[], args: string[] = []) =>
+    main(args, env, {
+      pick: async (prompt) => {
+        prompts.push(prompt);
+        const label = picks.shift();
+        if (!label) return undefined;
+        const line = prompt.split('\n').find((l) => l.includes(`) ${label}`));
+        assert.ok(line, prompt);
+        return Number.parseInt(line, 10);
+      },
+    });
+  const calls = () =>
+    fs.readFileSync(path.join(s.tmp, 'calls'), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((c) => c.argv[0] !== 'usage');
+  const devtechCopy = path.join(s.HOME, '.claude-devtech', 'projects', 'p', 's1.jsonl');
+  return { ...s, out, prompts, run, calls, devtechCopy };
+}
+
+test('a normal exit shows no menu and passes the exit code through', async (t) => {
+  const { run, calls, prompts, out } = takeoverSetup(t);
+  assert.equal(await run([]), 3);
+  assert.equal(calls().length, 1);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(out, []);
+});
+
+test('resume copies the conversation and continues it on the other account', async (t) => {
+  const { run, calls, prompts, devtechCopy, HOME, RELAY_HOME, out } = takeoverSetup(t, 'limit', 'note');
+  // The resumed session exits normally: the old note, limit step and limit line must not reopen the menu.
+  assert.equal(await run(['Claude devtech']), 0);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /^Claude \(default\) handover note written\./);
+  assert.deepEqual(calls()[1], {
+    cmd: 'claude',
+    argv: ['--resume', 's1', '--allow-account-switch'],
+    dir: path.join(HOME, '.claude-devtech'),
+  });
+  assert.equal(calls().length, 2);
+  assert.match(fs.readFileSync(devtechCopy, 'utf8'), /limit hit/);
+  assert.equal(fs.existsSync(path.join(RELAY_HOME, 'handovers', 's1.md')), false);
+  assert.equal(fs.statSync(path.join(RELAY_HOME, 'handovers', 's1.md.used')).mode & 0o777, 0o600);
+  out.length = 0;
+  assert.equal(await run([], ['log', '--all']), 0);
+  assert.match(out.join('\n'), / {2}takeover claude\/default -> claude\/devtech \(handover\)$/m);
+});
+
+test('a resumed session that hits a limit offers the menu again', async (t) => {
+  const { run, calls, prompts, HOME } = takeoverSetup(t, 'limit', 'again');
+  assert.equal(await run(['Claude devtech', 'GPT via Codex']), 5);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /^Claude \(devtech\) limit hit\./);
+  const [first, resumed, codex, ...rest] = calls();
+  assert.deepEqual(first, { cmd: 'claude', argv: [], dir: null });
+  assert.deepEqual(resumed, {
+    cmd: 'claude',
+    argv: ['--resume', 's1', '--allow-account-switch'],
+    dir: path.join(HOME, '.claude-devtech'),
+  });
+  assert.equal(codex.cmd, 'codex');
+  assert.match(codex.argv[0], /^Continue the task described in this handover note\./);
+  assert.deepEqual(rest, []);
+});
+
+test('without a terminal no menu is shown and nothing extra is printed', async (t) => {
+  const { HOME, RELAY_HOME, tmp, out } = takeoverSetup(t, 'limit');
+  const { isTTY } = process.stdin;
+  t.after(() => { process.stdin.isTTY = isTTY; });
+  process.stdin.isTTY = false;
+  assert.equal(await main([], { HOME, RELAY_HOME, PATH: tmp }), 3);
+  assert.deepEqual(out, []);
+});
+
+test('picking codex or antigravity starts it with the handover prompt', async (t) => {
+  const { run, calls } = takeoverSetup(t, 'limit');
+  assert.equal(await run(['GPT via Codex']), 5);
+  const codex = calls()[1];
+  assert.equal(codex.cmd, 'codex');
+  assert.equal(codex.argv.length, 1);
+  assert.match(codex.argv[0], /^Continue the task described in this handover note\./);
+  assert.equal(await run(['Antigravity']), 5);
+  const agy = calls()[3];
+  assert.deepEqual([agy.cmd, agy.argv[0], agy.argv.length], ['agy', '-i', 2]);
+  assert.match(agy.argv[1], /handover note/);
+  assert.equal(calls().length, 4);
+});
+
+test('no choice or wait moves nothing', async (t) => {
+  const { run, calls, devtechCopy, out } = takeoverSetup(t, 'limit');
+  assert.equal(await run([]), 3);
+  assert.equal(await run(['Wait']), 3);
+  assert.equal(calls().length, 2);
+  assert.equal(fs.existsSync(devtechCopy), false);
+  const nothing = 'Nothing moved. Resume later with: relay run default';
+  assert.deepEqual(out, [nothing, nothing]);
+});
+
+test('a diverged copy is never resumed', async (t) => {
+  const { run, calls, prompts, devtechCopy, write, out } = takeoverSetup(t, 'limit');
+  write(devtechCopy, 'their own work\n');
+  assert.equal(await run(['Claude devtech']), 3);
+  assert.equal(calls().length, 1);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[1], /Claude devtech/);
+  assert.match(prompts[1], /GPT via Codex/);
+  assert.equal(out[0], 'relay: devtech already has a different copy of this conversation; not resuming.');
+  assert.equal(fs.readFileSync(devtechCopy, 'utf8'), 'their own work\n');
+});
+
+test('extra args skip the takeover check', async (t) => {
+  const { run, calls, prompts, out } = takeoverSetup(t, 'limit');
+  assert.equal(await run([], ['run', 'default', '--', '-p', 'hi']), 3);
+  assert.deepEqual(calls().map((c) => c.argv), [['-p', 'hi']]);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(out, []);
+});
+
+test('a limit without a session record is reported once', async (t) => {
+  const { run, prompts, write, tmp, RELAY_HOME, out } = takeoverSetup(t);
+  write(path.join(tmp, 'claude'), '#!/bin/sh\nexit 4\n', 0o755);
+  const now = Math.floor(Date.now() / 1000);
+  const rl = { five_hour: { used_percentage: 100, resets_at: now + 3600 } };
+  write(path.join(RELAY_HOME, 'usage', 'default.json'), JSON.stringify({ at: now, rl }));
+  assert.equal(await run([]), 4);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(out, ['relay: no session record, takeover unavailable']);
+});
+
+test('log follows a fork back to its parent sessions', () => {
+  const { tmp, RELAY_HOME, write, relay } = setup();
+  const file = (id: string) => path.join(tmp, 't', `${id}.jsonl`);
+  const fork = (id: string, parent: string) =>
+    write(file(id), JSON.stringify({ type: 'user', forkedFrom: { sessionId: parent, messageUuid: 'u' } }) + '\n');
+  const step = (event: string, session: string, extra = {}) =>
+    JSON.stringify({ ts: '2026-12-30T08:40:00.000Z', event, session, account: 'default', provider: 'claude', ...extra });
+  const session = (id: string) => step('session', id, { transcript: file(id) });
+  write(file('parent'), '{}\n');
+  fork('child', 'parent');
+  write(
+    path.join(RELAY_HOME, 'log', 'steps.jsonl'),
+    [
+      session('other'),
+      step('tool', 'other', { tool: 'Glob' }),
+      session('parent'),
+      step('tool', 'parent', { tool: 'Bash', agentId: 'a1', agent: 'scout' }),
+      step('takeover', 'parent', { from: 'claude/default', to: 'claude/devtech', reason: 'limit' }),
+      session('child'),
+      step('tool', 'child', { tool: 'Read' }),
+      '',
+    ].join('\n'),
+  );
+  for (const args of [['log'], ['log', '--session', 'child']]) {
+    const out = relay(...args).stdout;
+    assert.match(out, /Bash[\s\S]*takeover claude\/default -> claude\/devtech \(limit\)[\s\S]*Read/);
+    assert.doesNotMatch(out, /Glob/);
+    // Totals cover the chosen session only.
+    assert.doesNotMatch(out, /^scout:/m);
+  }
+  fork('parent', 'child');
+  const cycle = relay('log').stdout;
+  assert.equal(cycle.match(/Read/g)?.length, 1);
+  assert.match(cycle, /Bash/);
 });

@@ -1,13 +1,27 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
-import { ttyAsk } from './ask.ts';
-import { accountId, findAccount, loadConfig, type Config } from './config.ts';
+import { pickOption, ttyAsk } from './ask.ts';
+import { accountId, findAccount, loadConfig, type Account, type Config } from './config.ts';
 import { launch } from './launch.ts';
-import { pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
+import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
 import { syncAll, type SyncReport } from './sync.ts';
-import { collectUsage, renderUsage } from './usage.ts';
+import {
+  buildHandover,
+  copySession,
+  findSession,
+  handoverPath,
+  handoverPrompt,
+  logTakeover,
+  restrict,
+  renderMenu,
+  takeoverDue,
+  takeoverOptions,
+  type Option,
+} from './takeover.ts';
+import { collectUsage, readClaudeUsage, renderUsage } from './usage.ts';
 
 const USAGE = `Usage:
   relay [run [account] [-- args...]]
@@ -32,11 +46,94 @@ function runAccount(cfg: Config, ref: string) {
   return cfg.accounts.find((a) => a.provider === 'claude' && a.name === ref) ?? findAccount(cfg, ref);
 }
 
+interface Deps {
+  pick?: typeof pickOption;
+  now?: () => number;
+}
+
+// Runs claude; whenever it stops at a limit or handover, offers to continue the task elsewhere.
+async function runWithTakeover(
+  cfg: Config,
+  home: string,
+  account: Account,
+  env: NodeJS.ProcessEnv,
+  { pick, now = Date.now }: Deps,
+): Promise<number> {
+  // Without a terminal the default picker shows nothing.
+  const shown = () => pick !== undefined || process.stdin.isTTY;
+  let current = account;
+  let args: string[] = [];
+  for (;;) {
+    const start = now();
+    const code = await launch(cfg, current, args, env);
+    const steps = readSteps(home);
+    const found = findSession(steps, current.name, start);
+    // The id ends up in file paths.
+    const session = found && /^[A-Za-z0-9_-]+$/.test(found.session ?? '') ? found : undefined;
+    const nowS = now() / 1000;
+    // Without a session only the usage cache can report a limit.
+    const seen = session ?? { ts: '', event: 'session' };
+    const due = takeoverDue(home, steps, seen, readClaudeUsage(home, current), nowS, start);
+    if (!due) return code;
+    if (!session) {
+      console.log('relay: no session record, takeover unavailable');
+      return code;
+    }
+    const id = session.session!;
+    const { transcript } = session;
+    let options = takeoverOptions(cfg, current, collectUsage(cfg, home, Math.floor(nowS)), nowS).filter(
+      (o) => o.kind !== 'resume' || transcript,
+    );
+    let chosen: Option & { account: Account };
+    for (;;) {
+      const choice = await (pick ?? pickOption)(`${renderMenu(current, due, options)}\nChoose`, options.length);
+      const option = options[(choice ?? 0) - 1];
+      if (!option?.account) {
+        if (shown()) console.log(`Nothing moved. Resume later with: relay run ${current.name}`);
+        return code;
+      }
+      chosen = option as Option & { account: Account };
+      if (option.kind !== 'resume' || copySession(transcript!, current.dir, option.account.dir).status !== 'diverged') break;
+      console.log(`relay: ${option.account.name} already has a different copy of this conversation; not resuming.`);
+      options = options.filter((o) => o !== option);
+    }
+    const target = chosen.account;
+    const record = () =>
+      logTakeover(home, { session: id, from: accountId(current), to: accountId(target), reason: due.reason });
+    if (chosen.kind === 'handover') {
+      const prompt = handoverPrompt(buildHandover(home, session));
+      record();
+      return launch(cfg, target, target.provider === 'agy' ? ['-i', prompt] : [prompt], env);
+    }
+    record();
+    // The resumed session has the same id: set the used note aside so it cannot trigger again.
+    const note = handoverPath(home, id);
+    if (fs.existsSync(note)) {
+      restrict(note);
+      fs.renameSync(note, `${note}.used`);
+    }
+    current = target;
+    args = ['--resume', id, '--allow-account-switch'];
+  }
+}
+
 function printLog(home: string, id: string | undefined, all: boolean): void {
-  let steps = readSteps(home);
+  const logged = readSteps(home);
+  let steps = logged;
+  let own = logged;
   if (!all) {
-    const session = pickSession(steps, id);
-    steps = session === undefined ? [] : steps.filter((s) => s.session === session);
+    const session = pickSession(logged, id);
+    const transcriptOf = (of?: string) => logged.findLast((s) => s.session === of && s.transcript)?.transcript;
+    const chain = new Set(session === undefined ? [] : [session]);
+    let last = session;
+    for (let hop = 0; hop < 10 && last !== undefined; hop++) {
+      const transcript = transcriptOf(last);
+      last = transcript ? forkParent(transcript) : undefined;
+      if (last === undefined || chain.has(last)) break;
+      chain.add(last);
+    }
+    steps = logged.filter((s) => s.session !== undefined && chain.has(s.session));
+    own = steps.filter((s) => s.session === session);
   }
   if (!steps.length) {
     console.log('No steps logged.');
@@ -46,11 +143,11 @@ function printLog(home: string, id: string | undefined, all: boolean): void {
     console.log(renderLog(steps, undefined));
     return;
   }
-  const transcript = steps.findLast((s) => s.transcript)?.transcript;
-  console.log(renderLog(steps, transcript ? transcriptTokens(transcript) : { agents: {} }));
+  const transcript = own.findLast((s) => s.transcript)?.transcript;
+  console.log(renderLog(steps, transcript ? transcriptTokens(transcript) : { agents: {} }, own));
 }
 
-export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env, deps: Deps = {}): Promise<number> {
   const [command = 'run', ...rest] = argv;
   try {
     const home = relayHome(env);
@@ -66,7 +163,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           return 1;
         }
         const args = split < 0 ? [] : rest.slice(split + 1);
-        return await launch(cfg, runAccount(cfg, head[0] ?? 'claude/default'), args, env);
+        const account = runAccount(cfg, head[0] ?? 'claude/default');
+        // Extra args mean a scripted call: no menu after it.
+        if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
+        return await launch(cfg, account, args, env);
       }
     } else if (command === 'account') {
       const [action, provider, name, ...extra] = rest;

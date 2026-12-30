@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pickSession, readSteps, renderLog, transcriptTokens, type Step } from '../src/log.ts';
+import { forkParent, pickSession, readSteps, renderLog, transcriptTokens, type Step } from '../src/log.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
 
@@ -127,4 +127,25 @@ test('renderLog shows - for a tool step without a tool name', () => {
 
 test('renderLog shows --:--:-- for an unparseable time', () => {
   assert.match(renderLog([{ ts: 'junk', event: 'session' }], undefined), /^--:--:--  /);
+});
+
+test('renderLog fills gaps in takeover steps and shows the limit error', () => {
+  const ts = '2026-12-30T08:40:00.000Z';
+  const out = renderLog(
+    [{ ts, event: 'takeover' }, { ts, event: 'limit', error: 'rate_limit' }, { ts, event: 'limit' }],
+    undefined,
+  );
+  assert.deepEqual(out.split('\n').map((line) => line.split('  main  ')[1]), [
+    'takeover - -> - (-)',
+    'limit rate_limit',
+    'limit',
+  ]);
+});
+
+test('forkParent reads the first valid forkedFrom session id', () => {
+  const line = (sessionId: string) => JSON.stringify({ type: 'user', forkedFrom: { sessionId, messageUuid: 'u' } });
+  const mention = JSON.stringify({ type: 'user', message: { content: '"forkedFrom"' } });
+  assert.equal(forkParent(transcript([mention, '{"forkedFrom":', line('../x'), line('p1'), line('p2')])), 'p1');
+  assert.equal(forkParent(transcript([assistant(1, 1, 0, 0)])), undefined);
+  assert.equal(forkParent(path.join(tmp(), 'missing.jsonl')), undefined);
 });

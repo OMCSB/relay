@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountId, type Account, type Config } from './config.ts';
@@ -5,7 +6,7 @@ import { readSteps } from './log.ts';
 
 export interface Window {
   pct: number;
-  resetsAt: number;
+  resetsAt?: number;
 }
 
 export interface UsageRow {
@@ -43,37 +44,41 @@ function findRateLimits(value: unknown): any {
   return undefined;
 }
 
-function newestRollout(dir: string): { file: string; mtime: number } | undefined {
-  let newest: { file: string; mtime: number } | undefined;
+function newestRollouts(dir: string, count: number): { file: string; mtime: number }[] {
+  const found: { file: string; mtime: number }[] = [];
   for (const name of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
     const base = path.basename(name);
     if (!base.startsWith('rollout-') || !base.endsWith('.jsonl')) continue;
     const file = path.join(dir, name);
-    const mtime = fs.statSync(file).mtimeMs / 1000;
-    if (!newest || mtime > newest.mtime) newest = { file, mtime };
+    found.push({ file, mtime: fs.statSync(file).mtimeMs / 1000 });
   }
-  return newest;
+  return found.sort((a, b) => b.mtime - a.mtime).slice(0, count);
 }
 
 export function readCodexUsage(a: Account): UsageRow {
   const id = accountId(a);
   try {
-    const newest = newestRollout(path.join(a.dir, 'sessions'));
-    if (!newest) return { id };
-    const lines = fs.readFileSync(newest.file, 'utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      // Rollouts run to megabytes, so only parse lines that can match.
-      if (!lines[i].includes('"rate_limits"')) continue;
-      let limits: any;
+    // A session that has not had a reply yet records no limits.
+    for (const { file, mtime } of newestRollouts(path.join(a.dir, 'sessions'), 5)) {
       try {
-        limits = findRateLimits(JSON.parse(lines[i]));
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+          // Rollouts run to megabytes, so only parse lines that can match.
+          if (!lines[i].includes('"rate_limits"')) continue;
+          let limits: any;
+          try {
+            limits = findRateLimits(JSON.parse(lines[i]));
+          } catch {
+            continue; // partially written line
+          }
+          if (!limits) continue;
+          const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
+          const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
+          if (short || long) return { id, short, long, at: Math.floor(mtime) };
+        }
       } catch {
-        continue; // partially written line
+        // One unreadable file must not stop the fallback.
       }
-      if (!limits) continue;
-      const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
-      const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
-      if (short || long) return { id, short, long, at: Math.floor(newest.mtime) };
     }
   } catch {
     // No sessions yet, or unreadable: one account must not break the table.
@@ -81,7 +86,7 @@ export function readCodexUsage(a: Account): UsageRow {
   return { id };
 }
 
-// Antigravity exposes no quota, so its row counts the calls the step log recorded.
+// Without quota data, the Antigravity row counts the calls the step log recorded.
 function agyCalls(home: string, now: number): number {
   try {
     return readSteps(home).filter((s) => s.provider === 'agy' && Date.parse(s.ts) / 1000 >= now - 86400).length;
@@ -90,16 +95,70 @@ function agyCalls(home: string, now: number): number {
   }
 }
 
-export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000)): UsageRow[] {
-  const calls = cfg.accounts.some((a) => a.provider === 'agy') ? agyCalls(home, now) : 0;
-  return cfg.accounts.map((a) => {
-    if (a.provider === 'claude') return readClaudeUsage(home, a);
-    if (a.provider === 'codex') return readCodexUsage(a);
-    return a.provider === 'agy' ? { id: accountId(a), calls } : { id: accountId(a) };
+export type RunAgy = (a: Account) => string | undefined;
+
+export const defaultRunAgy: RunAgy = () => {
+  const res = spawnSync('agy', ['usage', '--json'], { encoding: 'utf8', timeout: 15000 });
+  return res.error || res.status !== 0 ? undefined : res.stdout;
+};
+
+const AGY_LABELS: Record<string, string> = { 'Gemini Models': 'gemini', 'Claude and GPT models': 'claude+gpt' };
+
+function agyRows(id: string, groups: any, at: number): UsageRow[] {
+  return groups.map((g: any) => {
+    const window = (name: string) => {
+      const b = g.buckets.find((x: any) => x.window === name);
+      // null would coerce to 0, which reads as fully used.
+      const pct = Number.isFinite(b?.remaining_fraction) ? Math.round((1 - b.remaining_fraction) * 100) : NaN;
+      const resetsAt = Date.parse(b?.reset_time) / 1000;
+      return Number.isFinite(pct) ? { pct, resetsAt: Number.isFinite(resetsAt) ? resetsAt : undefined } : undefined;
+    };
+    const label = AGY_LABELS[g.name] ?? g.name.toLowerCase().replace(/\s+/g, '');
+    return { id: `${id} ${label}`, short: window('5h'), long: window('weekly'), at };
   });
 }
 
-function formatReset(resetsAt: number, now: number): string {
+export function readAgyUsage(home: string, a: Account, now: number, run: RunAgy = defaultRunAgy): UsageRow[] {
+  const id = accountId(a);
+  const file = path.join(home, 'usage', `agy-${a.name}.json`);
+  const fallback = () => [{ id, calls: agyCalls(home, now) }];
+  try {
+    const { at, groups } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Math.abs(now - at) < 60) {
+      const rows = agyRows(id, groups, at);
+      return rows.length ? rows : fallback();
+    }
+  } catch {
+    // No usable cache: ask agy.
+  }
+  let groups: unknown = [];
+  let rows: UsageRow[] = [];
+  try {
+    const found = JSON.parse(run(a) ?? '').command.data.groups;
+    rows = agyRows(id, found, now);
+    groups = found;
+  } catch {
+    // agy missing, failed or changed its output.
+  }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Failures are cached too (no groups), so a hanging agy is not waited on at every print.
+    fs.writeFileSync(file, JSON.stringify({ at: now, groups: rows.length ? groups : [] }));
+  } catch {
+    // The cache is optional.
+  }
+  return rows.length ? rows : fallback();
+}
+
+export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000), run: RunAgy = defaultRunAgy): UsageRow[] {
+  return cfg.accounts.flatMap((a) => {
+    if (a.provider === 'claude') return readClaudeUsage(home, a);
+    if (a.provider === 'codex') return readCodexUsage(a);
+    return a.provider === 'agy' ? readAgyUsage(home, a, now, run) : { id: accountId(a) };
+  });
+}
+
+export function formatReset(resetsAt: number, now: number): string {
   // toString() is local time with fixed English names: "Sat Jan 02 2027 12:00:00 ..."
   const [day, month, date, , time] = new Date(resetsAt * 1000).toString().split(' ');
   const hm = time.slice(0, 5);
@@ -117,8 +176,9 @@ export function renderUsage(rows: UsageRow[], now: number, warnPercent: number):
   const cells = (w?: Window) => {
     if (!w) return ['n/a', 'n/a'];
     // Past its reset the recorded percent no longer applies.
-    if (w.resetsAt <= now) return ['0%', 'reset'];
-    return [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, formatReset(w.resetsAt, now)];
+    if (w.resetsAt !== undefined && w.resetsAt <= now) return ['0%', 'reset'];
+    const reset = w.resetsAt === undefined ? 'n/a' : formatReset(w.resetsAt, now);
+    return [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, reset];
   };
   const table = [
     ['Account', '5h', 'Resets', '7d', 'Resets', 'Age'],
