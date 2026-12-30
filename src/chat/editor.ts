@@ -57,6 +57,31 @@ function insertText(d: Draft, raw: string): Draft {
   };
 }
 
+function prevCodePointCol(line: string, col: number): number {
+  if (col >= 2) {
+    const lo = line.charCodeAt(col - 1);
+    const hi = line.charCodeAt(col - 2);
+    if (lo >= 0xdc00 && lo <= 0xdfff && hi >= 0xd800 && hi <= 0xdbff) {
+      return col - 2;
+    }
+  }
+  return col - 1;
+}
+
+function nextCodePointCol(line: string, col: number): number {
+  const cp = line.codePointAt(col);
+  return col + (cp !== undefined && cp > 0xffff ? 2 : 1);
+}
+
+function clampCol(line: string, col: number): number {
+  const clamped = Math.min(col, line.length);
+  if (clamped > 0 && clamped < line.length) {
+    const c = line.charCodeAt(clamped);
+    if (c >= 0xdc00 && c <= 0xdfff) return clamped - 1;
+  }
+  return clamped;
+}
+
 export function edit(d: Draft, key: Key): Draft {
   if (key.return) return d;
 
@@ -78,7 +103,7 @@ export function edit(d: Draft, key: Key): Draft {
         return d.col === line.length ? d : replaceLine(d, before, d.col);
       case 'w': {
         if (d.col === 0) return d;
-        const nextBefore = before.replace(/\s+$/, '').replace(/\S+$/, '');
+        const nextBefore = before.replace(/\s+$/u, '').replace(/\S+$/u, '');
         return replaceLine(d, nextBefore + after, nextBefore.length);
       }
       default:
@@ -90,7 +115,8 @@ export function edit(d: Draft, key: Key): Draft {
 
   if (key.backspace) {
     if (d.col > 0) {
-      return replaceLine(d, before.slice(0, -1) + after, d.col - 1);
+      const prevCol = prevCodePointCol(line, d.col);
+      return replaceLine(d, line.slice(0, prevCol) + after, prevCol);
     }
     if (d.row > 0) {
       const prev = d.lines[d.row - 1];
@@ -106,7 +132,8 @@ export function edit(d: Draft, key: Key): Draft {
 
   if (key.delete) {
     if (d.col < line.length) {
-      return replaceLine(d, before + after.slice(1), d.col);
+      const nextCol = nextCodePointCol(line, d.col);
+      return replaceLine(d, before + line.slice(nextCol), d.col);
     }
     if (d.row < d.lines.length - 1) {
       const lines = [
@@ -120,13 +147,13 @@ export function edit(d: Draft, key: Key): Draft {
   }
 
   if (key.leftArrow) {
-    if (d.col > 0) return { lines: d.lines, row: d.row, col: d.col - 1 };
+    if (d.col > 0) return { lines: d.lines, row: d.row, col: prevCodePointCol(line, d.col) };
     if (d.row > 0) return { lines: d.lines, row: d.row - 1, col: d.lines[d.row - 1].length };
     return d;
   }
 
   if (key.rightArrow) {
-    if (d.col < line.length) return { lines: d.lines, row: d.row, col: d.col + 1 };
+    if (d.col < line.length) return { lines: d.lines, row: d.row, col: nextCodePointCol(line, d.col) };
     if (d.row < d.lines.length - 1) return { lines: d.lines, row: d.row + 1, col: 0 };
     return d;
   }
@@ -134,7 +161,7 @@ export function edit(d: Draft, key: Key): Draft {
   if (key.upArrow) {
     if (d.row > 0) {
       const row = d.row - 1;
-      return { lines: d.lines, row, col: Math.min(d.col, d.lines[row].length) };
+      return { lines: d.lines, row, col: clampCol(d.lines[row], d.col) };
     }
     return d;
   }
@@ -142,7 +169,7 @@ export function edit(d: Draft, key: Key): Draft {
   if (key.downArrow) {
     if (d.row < d.lines.length - 1) {
       const row = d.row + 1;
-      return { lines: d.lines, row, col: Math.min(d.col, d.lines[row].length) };
+      return { lines: d.lines, row, col: clampCol(d.lines[row], d.col) };
     }
     return d;
   }

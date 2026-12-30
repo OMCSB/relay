@@ -184,4 +184,51 @@ describe('chat editor', () => {
     edit(d, { input: '', leftArrow: true });
     assert.deepEqual(d, snapshot);
   });
+
+  it('backspace after an astral character removes the full code point', () => {
+    const d = edit(empty, { input: '😀' });
+    const after = edit(d, { input: '', backspace: true });
+    assert.deepEqual(after, { lines: [''], row: 0, col: 0 });
+  });
+
+  it('delete before an astral character removes the full code point', () => {
+    const d = edit(empty, { input: '😀x' });
+    const atStart = edit(d, { input: 'a', ctrl: true });
+    const after = edit(atStart, { input: '', delete: true });
+    assert.deepEqual(after, { lines: ['x'], row: 0, col: 0 });
+  });
+
+  it('left and right arrows step across surrogate pairs on code point boundaries', () => {
+    const d = edit(empty, { input: 'a😀b' });
+    assert.equal(d.col, 4);
+
+    const l1 = edit(d, { input: '', leftArrow: true });
+    assert.equal(l1.col, 3);
+    const l2 = edit(l1, { input: '', leftArrow: true });
+    assert.equal(l2.col, 1);
+    const l3 = edit(l2, { input: '', leftArrow: true });
+    assert.equal(l3.col, 0);
+
+    const r1 = edit(l3, { input: '', rightArrow: true });
+    assert.equal(r1.col, 1);
+    const r2 = edit(r1, { input: '', rightArrow: true });
+    assert.equal(r2.col, 3);
+    const r3 = edit(r2, { input: '', rightArrow: true });
+    assert.equal(r3.col, 4);
+  });
+
+  it('up and down arrows never place col inside a surrogate pair', () => {
+    const d: Draft = { lines: ['a😀b', '01', 'c😀d'], row: 1, col: 2 };
+    const up = edit(d, { input: '', upArrow: true });
+    assert.deepEqual({ row: up.row, col: up.col }, { row: 0, col: 1 });
+
+    const down = edit(d, { input: '', downArrow: true });
+    assert.deepEqual({ row: down.row, col: down.col }, { row: 2, col: 1 });
+  });
+
+  it('Ctrl+W deletes an astral word cleanly without splitting surrogate pairs', () => {
+    const d = edit(empty, { input: 'hi 😀' });
+    const after = edit(d, { input: 'w', ctrl: true });
+    assert.deepEqual(after, { lines: ['hi '], row: 0, col: 3 });
+  });
 });
