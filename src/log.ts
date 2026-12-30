@@ -47,7 +47,7 @@ export function readSteps(home: string): Step[] {
 }
 
 export function pickSession(steps: Step[], session?: string): string | undefined {
-  return session ?? steps.findLast((s) => s.event === 'session')?.session;
+  return session ?? steps.findLast((s) => s.event === 'session')?.session ?? steps.findLast((s) => s.session)?.session;
 }
 
 function fileTokens(file: string): Tokens | undefined {
@@ -100,7 +100,7 @@ export function transcriptTokens(transcript: string): { main?: Tokens; agents: R
 function describe(s: Step): string {
   if (s.event === 'session') return `session ${s.source ?? ''}`.trimEnd();
   if (s.event !== 'tool') return s.event.replace('-', ' ');
-  const what = s.role ? `${s.tool} -> ${s.role}${s.roleModel ? ` (${s.roleModel})` : ''}` : `${s.tool}`;
+  const what = s.role ? `${s.tool ?? '-'} -> ${s.role}${s.roleModel ? ` (${s.roleModel})` : ''}` : (s.tool ?? '-');
   return s.outcome && s.outcome !== 'ok' ? `${what} ${s.outcome}` : what;
 }
 
@@ -110,7 +110,7 @@ const printable = (line: string) => line.replace(/\p{Cc}/gu, '');
 export function renderLog(steps: Step[], tokens: ReturnType<typeof transcriptTokens> | undefined): string {
   const lines = steps.map((s) =>
     [
-      new Date(s.ts).toTimeString().slice(0, 8),
+      Number.isNaN(Date.parse(s.ts)) ? '--:--:--' : new Date(s.ts).toTimeString().slice(0, 8),
       `${s.account ?? '-'}/${s.provider ?? '-'}`,
       s.model ?? '-',
       s.agent ?? 'main',
@@ -119,7 +119,10 @@ export function renderLog(steps: Step[], tokens: ReturnType<typeof transcriptTok
   );
   if (tokens) {
     const total = (t?: Tokens) => (t ? `${t.input} in / ${t.output} out / ${t.cacheRead} cached` : 'n/a');
-    const agents = new Map(steps.flatMap((s) => (s.agentId ? [[s.agentId, s.agent ?? s.agentId]] : [])));
+    const agents = new Map<string, string>();
+    for (const s of steps) {
+      if (s.agentId) agents.set(s.agentId, s.agent ?? agents.get(s.agentId) ?? s.agentId);
+    }
     lines.push('', `main: ${total(tokens.main)}`);
     for (const [id, label] of agents) lines.push(`${label}: ${total(tokens.agents[id])}`);
   }

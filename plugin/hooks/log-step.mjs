@@ -24,7 +24,7 @@ export function accountName(env) {
   const dir = env.CLAUDE_CONFIG_DIR;
   if (!dir || path.resolve(dir) === path.resolve(userHome(env), '.claude')) return 'default';
   // `relay add` names account dirs .claude-<name>.
-  return path.basename(dir).replace(/^\.claude-/, '');
+  return path.basename(dir).replace(/^\.claude-/, '') || 'default';
 }
 
 /** @param {HookInput} input @returns {'claude' | 'codex' | 'agy'} */

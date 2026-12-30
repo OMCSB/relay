@@ -34,6 +34,7 @@ test('accountName maps unset and ~/.claude to default', () => {
   assert.equal(accountName({ HOME }), 'default');
   assert.equal(accountName({ HOME, CLAUDE_CONFIG_DIR: `${HOME}/.claude` }), 'default');
   assert.equal(accountName({ HOME, CLAUDE_CONFIG_DIR: `${HOME}/.claude/` }), 'default');
+  assert.equal(accountName({ HOME, CLAUDE_CONFIG_DIR: '/' }), 'default');
 });
 
 test('tool entry records outcome and never the tool input', () => {

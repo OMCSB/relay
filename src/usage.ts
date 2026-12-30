@@ -91,7 +91,7 @@ function agyCalls(home: string, now: number): number {
 }
 
 export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000)): UsageRow[] {
-  const calls = agyCalls(home, now);
+  const calls = cfg.accounts.some((a) => a.provider === 'agy') ? agyCalls(home, now) : 0;
   return cfg.accounts.map((a) => {
     if (a.provider === 'claude') return readClaudeUsage(home, a);
     if (a.provider === 'codex') return readCodexUsage(a);

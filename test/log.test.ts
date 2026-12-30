@@ -100,3 +100,31 @@ test('renderLog shows agent, provider and outcome', () => {
   ]);
   assert.doesNotMatch(renderLog(steps, undefined), / cached|n\/a/);
 });
+
+test('pickSession falls back to the newest step with a session', () => {
+  const steps: Step[] = [
+    { ts: '1', event: 'tool', session: 's1' },
+    { ts: '2', event: 'tool', session: 's2' },
+    { ts: '3', event: 'tool' },
+  ];
+  assert.equal(pickSession(steps), 's2');
+  assert.equal(pickSession([{ ts: '1', event: 'tool' }]), undefined);
+});
+
+test('renderLog keeps an agent label over a later step without one', () => {
+  const base = { ts: '2026-12-30T08:40:00.000Z', agentId: 'a1' };
+  const steps: Step[] = [
+    { ...base, event: 'subagent-start', agent: 'Explore' },
+    { ...base, event: 'subagent-stop' },
+  ];
+  assert.match(renderLog(steps, { agents: {} }), /^Explore: n\/a$/m);
+});
+
+test('renderLog shows - for a tool step without a tool name', () => {
+  const out = renderLog([{ ts: '2026-12-30T08:40:00.000Z', event: 'tool' }], undefined);
+  assert.equal(out, '08:40:00  -/-  -  main  -');
+});
+
+test('renderLog shows --:--:-- for an unparseable time', () => {
+  assert.match(renderLog([{ ts: 'junk', event: 'session' }], undefined), /^--:--:--  /);
+});

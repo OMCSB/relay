@@ -30,7 +30,7 @@ function printLog(home: string, id: string | undefined, all: boolean): void {
   let steps = readSteps(home);
   if (!all) {
     const session = pickSession(steps, id);
-    steps = steps.filter((s) => s.session === session);
+    steps = session === undefined ? [] : steps.filter((s) => s.session === session);
   }
   if (!steps.length) {
     console.log('No steps logged.');

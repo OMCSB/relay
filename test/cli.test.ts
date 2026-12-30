@@ -102,3 +102,16 @@ test('log prints the latest session', () => {
   assert.equal(relay('log', '--session').status, 2);
   assert.equal(relay('log', '--wat').status, 2);
 });
+
+test('log without a session event prints the newest session, never session-less steps', () => {
+  const { RELAY_HOME, write, relay } = setup();
+  const file = path.join(RELAY_HOME, 'log', 'steps.jsonl');
+  const step = (tool: string, session?: string) =>
+    JSON.stringify({ ts: '2026-12-30T08:40:00.000Z', event: 'tool', session, tool });
+  write(file, step('Bash') + '\n');
+  assert.equal(relay('log').stdout, 'No steps logged.\n');
+  write(file, [step('Read', 's1'), step('Edit', 's1'), step('Bash'), ''].join('\n'));
+  const out = relay('log').stdout;
+  assert.match(out, /Read[\s\S]*Edit/);
+  assert.doesNotMatch(out, /Bash/);
+});
