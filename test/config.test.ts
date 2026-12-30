@@ -87,3 +87,15 @@ test('roles are optional and helpers resolve accounts', () => {
   const noAgy = { ...roleCfg(), accounts: [acct('claude', 'default')] };
   assert.throws(() => roleAccount(noAgy, role({ name: 'n', provider: 'agy' })), /role "n": no agy account/);
 });
+
+test('loadConfig validates the roles list', () => {
+  const { home } = setup();
+  fs.mkdirSync(home, { recursive: true });
+  const write = (extra: object) => fs.writeFileSync(path.join(home, 'relay.json'), JSON.stringify({ accounts: [], ...extra }));
+  write({ roles: [role({}), role({})] });
+  assert.throws(() => loadConfig(home), /duplicate name/);
+  write({ roles: 'x' });
+  assert.throws(() => loadConfig(home), /roles must be a list/);
+  write({ routingNotes: 'x' });
+  assert.throws(() => loadConfig(home), /routingNotes must be a list/);
+});

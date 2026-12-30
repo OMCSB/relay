@@ -52,6 +52,10 @@ export function loadConfig(home: string): Config {
     throw new Error(`Cannot parse ${file}: ${(err as Error).message}`);
   }
   if (!Array.isArray(parsed?.accounts)) throw new Error('Invalid relay.json: accounts must be a list');
+  if (parsed.roles !== undefined && !Array.isArray(parsed.roles)) throw new Error('Invalid relay.json: roles must be a list');
+  if (parsed.routingNotes !== undefined && !(Array.isArray(parsed.routingNotes) && parsed.routingNotes.every((n: unknown) => typeof n === 'string'))) {
+    throw new Error('Invalid relay.json: routingNotes must be a list');
+  }
   validateRoles(parsed as Config);
   return parsed as Config;
 }
