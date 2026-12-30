@@ -153,7 +153,7 @@ export function takeoverOptions(cfg: Config, from: Account, rows: UsageRow[], no
   const order = orchestrator(cfg)?.fallback ?? [];
   const rank = (o: Option) => {
     const i = order.indexOf(accountId(o.account!));
-    return i < 0 ? Infinity : i;
+    return i < 0 ? order.length : i;
   };
   // Array.sort is stable, so unlisted accounts keep their phase 3 order.
   const ranked = [...claude, ...codex, ...agy].sort((a, b) => rank(a) - rank(b));
