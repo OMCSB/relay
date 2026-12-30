@@ -35,7 +35,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const head = split < 0 ? rest : rest.slice(0, split);
       if (head.length <= 1) {
         const args = split < 0 ? [] : rest.slice(split + 1);
-        return await launch(cfg, runAccount(cfg, head[0] ?? 'claude/personal'), args);
+        return await launch(cfg, runAccount(cfg, head[0] ?? 'claude/personal'), args, env);
       }
     } else if (command === 'account') {
       const [action, provider, name, ...extra] = rest;

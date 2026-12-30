@@ -128,3 +128,16 @@ test('puts the original back when linking fails', async (t) => {
   assert.equal(fs.readFileSync(target, 'utf8'), 'current');
   assert.equal(fs.existsSync(backup), false);
 });
+
+test('says so when a regular file would be replaced by a directory', async () => {
+  const { tmp, target } = setup();
+  const source = path.join(tmp, 'dir');
+  fs.mkdirSync(source);
+  fs.writeFileSync(target, 'current');
+  let detail = '';
+  await ensureLink(target, source, async (_q, d) => {
+    detail = d;
+    return false;
+  });
+  assert.equal(detail, 'Currently a regular file (source is a directory)');
+});

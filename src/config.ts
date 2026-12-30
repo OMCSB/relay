@@ -45,11 +45,14 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultConfig(env);
     throw err;
   }
+  let parsed: any;
   try {
-    return JSON.parse(text) as Config;
+    parsed = JSON.parse(text);
   } catch (err) {
     throw new Error(`Cannot parse ${file}: ${(err as Error).message}`);
   }
+  if (!Array.isArray(parsed?.accounts)) throw new Error('Invalid relay.json: accounts must be a list');
+  return parsed as Config;
 }
 
 export function saveConfig(home: string, cfg: Config): void {

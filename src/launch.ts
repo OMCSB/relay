@@ -5,14 +5,16 @@ import { userHome } from './paths.ts';
 
 export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base };
+  // Only the account's mapping may set these, never the parent shell.
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
   // The default dir must stay unset: Claude Code keys its Keychain login to the variable, even at the default path.
   const point = (key: string, dir: string, canonical: string) => {
-    if (path.resolve(dir) === path.resolve(userHome(base), canonical)) delete env[key];
-    else env[key] = dir;
+    if (path.resolve(dir) !== path.resolve(userHome(base), canonical)) env[key] = dir;
   };
   if (a.provider === 'claude') point('CLAUDE_CONFIG_DIR', a.dir, '.claude');
   if (a.provider === 'codex') point('CODEX_HOME', a.dir, '.codex');
-  if (a.codexAccount) {
+  if (a.provider === 'claude' && a.codexAccount) {
     const codex = cfg.accounts.find((x) => x.provider === 'codex' && x.name === a.codexAccount);
     if (!codex) throw new Error(`Unknown codex account: ${a.codexAccount}`);
     point('CODEX_HOME', codex.dir, '.codex');
@@ -20,10 +22,10 @@ export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): Nod
   return env;
 }
 
-export async function launch(cfg: Config, a: Account, args: string[]): Promise<number> {
+export async function launch(cfg: Config, a: Account, args: string[], base: NodeJS.ProcessEnv = process.env): Promise<number> {
   // Each provider is named after its CLI.
   const cmd = a.provider;
-  const env = launchEnv(cfg, a, process.env);
+  const env = launchEnv(cfg, a, base);
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { env, stdio: 'inherit' });
     // Ctrl-C and Ctrl-\ already reach the child through the process group; relay only has to outlive it.

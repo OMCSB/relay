@@ -71,7 +71,7 @@ export function readCodexUsage(a: Account): UsageRow {
       if (!limits) continue;
       const short = toWindow(limits.primary?.used_percent, limits.primary?.resets_at);
       const long = toWindow(limits.secondary?.used_percent, limits.secondary?.resets_at);
-      return short || long ? { id, short, long, at: Math.floor(newest.mtime) } : { id };
+      if (short || long) return { id, short, long, at: Math.floor(newest.mtime) };
     }
   } catch {
     // No sessions yet, or unreadable: one account must not break the table.

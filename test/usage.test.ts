@@ -120,3 +120,22 @@ test('ignores a non-numeric at', () => {
   assert.match(out, /no data$/);
   assert.doesNotMatch(out, /NaN/);
 });
+
+function rollout(...lines: string[]): string {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'sessions'));
+  fs.writeFileSync(path.join(dir, 'sessions', 'rollout-a.jsonl'), lines.join('\n') + '\n');
+  return dir;
+}
+
+test('skips an unusable rate_limits line and uses an earlier valid one', () => {
+  const dir = rollout(
+    '{"rate_limits":{"primary":{"used_percent":12,"resets_at":9999999999}}}',
+    '{"rate_limits":{"primary":null,"secondary":null}}',
+  );
+  assert.equal(readCodexUsage(codex(dir)).short?.pct, 12);
+});
+
+test('rollout without rate_limits gives an empty row', () => {
+  assert.deepEqual(readCodexUsage(codex(rollout('{"type":"message"}'))), { id: 'codex/personal' });
+});

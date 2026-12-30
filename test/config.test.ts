@@ -46,3 +46,12 @@ test('loadConfig rejects a corrupt relay.json', () => {
   fs.writeFileSync(path.join(home, 'relay.json'), '{bad');
   assert.throws(() => loadConfig(home, env), /relay\.json/);
 });
+
+test('loadConfig rejects a relay.json without an accounts list', () => {
+  const { env, home } = setup();
+  fs.mkdirSync(home, { recursive: true });
+  for (const text of ['null', '{}', '{"accounts":{}}']) {
+    fs.writeFileSync(path.join(home, 'relay.json'), text);
+    assert.throws(() => loadConfig(home, env), /^Error: Invalid relay\.json: accounts must be a list$/, text);
+  }
+});

@@ -9,7 +9,7 @@ export type SyncReport = { target: string; result: LinkResult }[];
 const SHARED = ['CLAUDE.md', 'settings.json', 'agents', 'skills', 'plugins'];
 
 export async function syncAll(cfg: Config, home: string, ask: Ask, env: NodeJS.ProcessEnv = process.env): Promise<SyncReport> {
-  const canonical = path.join(userHome(env), '.claude');
+  const canonical = path.resolve(userHome(env), '.claude');
   const master = path.join(home, 'global', 'AGENTS.md');
   if (!fs.existsSync(master)) {
     const seed = path.join(canonical, 'AGENTS.md');

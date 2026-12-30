@@ -26,6 +26,7 @@ export async function ensureLink(target: string, source: string, ask: Ask, now =
     if (current.isSymbolicLink()) detail = `Currently a link to ${fs.readlinkSync(target)}`;
     else if (current.isDirectory()) detail = `Directory containing:\n${fs.readdirSync(target).sort().join('\n')}`;
     else if (files) detail = diff(target, source);
+    else if (current.isFile()) detail = 'Currently a regular file (source is a directory)';
     if (!(await ask(`Replace ${target} with a link to ${source}?`, detail))) return 'skipped';
   }
 

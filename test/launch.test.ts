@@ -106,3 +106,36 @@ test('launch forwards SIGTERM and SIGHUP to the child', async (t) => {
     assert.equal(await done, code);
   }
 });
+
+test('strips an inherited CODEX_HOME for an unmapped claude account', () => {
+  const { HOME, cfg } = setup();
+  const base = { CODEX_HOME: '/x', HOME };
+  const env = launchEnv(cfg, findAccount(cfg, 'claude/personal'), base);
+  assert.equal('CODEX_HOME' in env, false);
+  assert.equal(base.CODEX_HOME, '/x');
+});
+
+test('strips an inherited CLAUDE_CONFIG_DIR for codex and agy accounts', () => {
+  const { HOME, cfg } = setup();
+  const base = { CLAUDE_CONFIG_DIR: '/x', CODEX_HOME: '/y', HOME };
+  for (const ref of ['codex/devtech', 'agy/personal']) {
+    assert.equal('CLAUDE_CONFIG_DIR' in launchEnv(cfg, findAccount(cfg, ref), base), false, ref);
+  }
+  assert.equal('CODEX_HOME' in launchEnv(cfg, findAccount(cfg, 'agy/personal'), base), false);
+  assert.equal(base.CLAUDE_CONFIG_DIR, '/x');
+});
+
+test('ignores codexAccount on a non-claude account', () => {
+  const { HOME, cfg } = setup();
+  const agy = { ...findAccount(cfg, 'agy/personal'), codexAccount: 'devtech' };
+  const codex = { ...findAccount(cfg, 'codex/personal'), codexAccount: 'devtech' };
+  assert.equal('CODEX_HOME' in launchEnv(cfg, agy, { HOME }), false);
+  assert.equal('CODEX_HOME' in launchEnv(cfg, codex, { HOME }), false);
+});
+
+test('launch builds the child env from the env it is given', async (t) => {
+  const { tmp, HOME, cfg } = setup();
+  fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$MARK" = given ] && exit 7\nexit 0\n', { mode: 0o755 });
+  setPath(t, tmp);
+  assert.equal(await launch(cfg, findAccount(cfg, 'claude/personal'), [], { HOME, PATH: tmp, MARK: 'given' }), 7);
+});
