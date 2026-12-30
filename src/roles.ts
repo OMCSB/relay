@@ -26,7 +26,7 @@ const multi = (s: string) => (s.includes("'''") ? basic(s) : `'''\n${s}\n'''`);
 export function agentFile(role: Role, tool: Provider): { name: string; text: string } {
   const native = isNative(role, tool);
   const body = native ? role.purpose + (role.readOnly ? '\n\nDo not edit files.' : '') : wrapperText(role.name);
-  const desc = (native ? role.purpose : `${role.purpose} (runs on ${role.provider} ${role.model})`;
+  const desc = native ? role.purpose : `${role.purpose} (runs on ${role.provider} ${role.model})`;
   if (tool === 'codex') {
     const lines = ['# relay:generated', `name = ${basic(role.name)}`, `description = ${basic(desc)}`];
     if (native) {
