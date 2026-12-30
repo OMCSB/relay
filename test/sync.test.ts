@@ -196,3 +196,16 @@ test('a declined replace keeps another account\'s real agents dir', async () => 
   assert.deepEqual(report.find((r) => r.target === theirs), { target: theirs, result: 'skipped' });
   assert.ok(fs.existsSync(path.join(dirs.claude, 'small-review.md')));
 });
+
+test('sync migrates a real claude project memory dir into relay home', async () => {
+  const { env, home, user, cfg } = setup();
+  const key = '-Users-test-proj';
+  const mem = user('.claude/projects', key, 'memory');
+  fs.mkdirSync(mem, { recursive: true });
+  fs.writeFileSync(path.join(mem, 'MEMORY.md'), '- fact\n');
+  const report = await syncAll(cfg, home, never, env);
+  const moved = path.join(home, 'projects', key, 'memory');
+  assert.deepEqual(report.find((r) => r.target === mem), { target: mem, result: 'moved' });
+  assert.equal(fs.readlinkSync(mem), moved);
+  assert.equal(fs.readFileSync(path.join(moved, 'MEMORY.md'), 'utf8'), '- fact\n');
+});

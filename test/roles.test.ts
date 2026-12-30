@@ -109,6 +109,7 @@ test('renderRouting', () => {
     '- small-review (claude sonnet, effort medium): Review small diffs',
     '- scout (agy gemini-low, read-only): Scout repos',
     '- Prefer scouts.',
+    'Project context: at the start of a session in a project folder, run `relay context` and read its output; save durable project facts to the memory folder it names.',
     END,
   ].join('\n'));
   const none = renderRouting({ accounts: [], warnPercent: 90, shareProjects: false, roles: [small] })!;

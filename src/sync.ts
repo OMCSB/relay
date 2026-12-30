@@ -4,6 +4,7 @@ import type { Config, Provider } from './config.ts';
 import { orchestrator, orchestratorTools } from './config.ts';
 import { agentFile, isGenerated, renderRouting, spliceRouting } from './roles.ts';
 import { ensureLink, type Ask, type LinkResult } from './links.ts';
+import { linkMemoryKey } from './context.ts';
 import { userHome } from './paths.ts';
 
 export type SyncReport = { target: string; result: LinkResult; note?: string }[];
@@ -39,6 +40,21 @@ export async function syncAll(cfg: Config, home: string, ask: Ask, env: NodeJS.P
     for (const item of shared) {
       const source = path.join(canonical, item);
       if (fs.existsSync(source)) await link(path.join(dir, item), source);
+    }
+  }
+  // A real memory folder means Claude wrote it before relay shared it: move it into relay's store.
+  const projectsDir = path.join(canonical, 'projects');
+  if (isDir(projectsDir)) {
+    for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const mem = path.join(projectsDir, entry.name, 'memory');
+      if (fs.lstatSync(mem, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          report.push(linkMemoryKey(env, home, entry.name));
+        } catch (err) {
+          report.push({ target: mem, result: 'skipped', note: (err as Error).message });
+        }
+      }
     }
   }
   return report;
