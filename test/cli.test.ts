@@ -80,3 +80,25 @@ test('unknown command exits 2', () => {
     assert.match(out.stderr, /^Usage:/);
   }
 });
+
+test('log prints the latest session', () => {
+  const { RELAY_HOME, write, relay } = setup();
+  const step = (event: string, session: string, tool?: string) =>
+    JSON.stringify({ ts: '2026-12-30T08:40:00.000Z', event, session, account: 'default', provider: 'claude', tool, outcome: 'ok' });
+  assert.equal(relay('log').stdout, 'No steps logged.\n');
+  write(
+    path.join(RELAY_HOME, 'log', 'steps.jsonl'),
+    [step('session', 'old'), step('tool', 'old', 'Bash'), step('session', 'new'), step('tool', 'new', 'Read'), ''].join('\n'),
+  );
+  const out = relay('log');
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /Read/);
+  assert.doesNotMatch(out.stdout, /Bash/);
+  assert.match(out.stdout, /^main: n\/a$/m);
+  assert.match(relay('log', '--session', 'old').stdout, /Bash/);
+  const all = relay('log', '--all').stdout;
+  assert.match(all, /Bash[\s\S]*Read/);
+  assert.doesNotMatch(all, /n\/a/);
+  assert.equal(relay('log', '--session').status, 2);
+  assert.equal(relay('log', '--wat').status, 2);
+});

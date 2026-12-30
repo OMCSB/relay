@@ -4,6 +4,7 @@ import { addAccount } from './accounts.ts';
 import { ttyAsk } from './ask.ts';
 import { accountId, findAccount, loadConfig, type Config } from './config.ts';
 import { launch } from './launch.ts';
+import { pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
 import { syncAll, type SyncReport } from './sync.ts';
 import { collectUsage, renderUsage } from './usage.ts';
@@ -13,7 +14,8 @@ const USAGE = `Usage:
   relay account list
   relay account add <claude|codex|agy> <name>
   relay sync
-  relay usage [--watch]`;
+  relay usage [--watch]
+  relay log [--session <id>] [--all]`;
 
 function printReport(report: SyncReport): void {
   for (const { target, result } of report) console.log(`${target}: ${result}`);
@@ -22,6 +24,21 @@ function printReport(report: SyncReport): void {
 // A bare name shared across providers means the claude account.
 function runAccount(cfg: Config, ref: string) {
   return cfg.accounts.find((a) => a.provider === 'claude' && a.name === ref) ?? findAccount(cfg, ref);
+}
+
+function printLog(home: string, id: string | undefined, all: boolean): void {
+  let steps = readSteps(home);
+  if (!all) {
+    const session = pickSession(steps, id);
+    steps = steps.filter((s) => s.session === session);
+  }
+  if (!steps.length) {
+    console.log('No steps logged.');
+    return;
+  }
+  const transcript = steps.findLast((s) => s.transcript)?.transcript;
+  const tokens = transcript ? transcriptTokens(transcript) : { agents: {} };
+  console.log(renderLog(steps, all ? undefined : tokens));
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -65,6 +82,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         print();
         await delay(5000);
       }
+    } else if (
+      command === 'log' &&
+      (!rest.length || (rest.length === 1 && rest[0] === '--all') || (rest.length === 2 && rest[0] === '--session'))
+    ) {
+      printLog(home, rest[1], rest[0] === '--all');
+      return 0;
     }
   } catch (err) {
     console.error(`relay: ${(err as Error).message}`);
