@@ -90,7 +90,7 @@ function statusGlyph(state: ChatState, g: Record<GlyphKey, string>, nowMs: numbe
   switch (state.status) {
     case 'working':
     case 'stopping':
-      return spinnerGlyph(nowMs, state.lastEventMs || 0, ascii);
+      return spinnerGlyph(nowMs, 0, ascii);
     case 'stopped':
       return g.stopped;
     default:
@@ -537,11 +537,13 @@ export function View(props: ViewProps): React.ReactElement {
   const bodyHeight = Math.max(1, height - fixedRows);
 
   const allTranscriptRows = buildTranscriptRows(props, g, ascii, noColor);
+  const showTranscriptHeader = focus === 'transcript' && allTranscriptRows.length > 0;
+  const transcriptHeight = showTranscriptHeader ? Math.max(0, bodyHeight - 1) : bodyHeight;
   const endIdx =
     !following && selected !== undefined
-      ? Math.min(allTranscriptRows.length, Math.max(bodyHeight, selected + 1))
+      ? Math.min(allTranscriptRows.length, Math.max(transcriptHeight, selected + 1))
       : allTranscriptRows.length;
-  const startIdx = Math.max(0, endIdx - bodyHeight);
+  const startIdx = Math.max(0, endIdx - transcriptHeight);
   const visibleTranscriptRows = allTranscriptRows.slice(startIdx, endIdx);
 
   const inputStart = Math.max(
@@ -579,7 +581,7 @@ export function View(props: ViewProps): React.ReactElement {
       h(
         Box,
         { flexDirection: 'column', width: leftWidth, height: bodyHeight },
-        focus === 'transcript' && visibleTranscriptRows.length > 0
+        showTranscriptHeader
           ? h(Text, { inverse: true, dimColor: true }, ' transcript ')
           : null,
         ...visibleTranscriptRows,

@@ -316,3 +316,36 @@ test('glyphs helper returns Unicode by default and ASCII for RELAY_ASCII=1', () 
   assert.equal(a.ready, '[on]');
   assert.equal(a.stopped, '[off]');
 });
+
+test('working status line shows spinner frame even when lastEventMs is recent', () => {
+  const nowMs = 1000;
+  const state: ChatState = {
+    ...initialState(),
+    status: 'working',
+    lastEventMs: nowMs - 10,
+  };
+  const { plain } = renderView({ state, nowMs });
+  const statusLine = plain.split('\n')[0] ?? '';
+  assert.match(statusLine, /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+});
+
+test('focused transcript with header keeps last row visible when following', () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    kind: 'notice' as const,
+    text: `transcript-row-${i + 1}`,
+    tone: 'info' as const,
+  }));
+  const state: ChatState = {
+    ...initialState(),
+    status: 'ready',
+    items,
+  };
+  const { plain } = renderView({
+    state,
+    height: 16,
+    focus: 'transcript',
+    following: true,
+  });
+  assert.match(plain, / transcript /);
+  assert.match(plain, /transcript-row-40/);
+});
