@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountId, type Account, type Config } from './config.ts';
+import { readSteps } from './log.ts';
 
 export interface Window {
   pct: number;
@@ -12,6 +13,7 @@ export interface UsageRow {
   short?: Window;
   long?: Window;
   at?: number;
+  calls?: number;
 }
 
 function toWindow(pct: unknown, resetsAt: unknown): Window | undefined {
@@ -79,11 +81,21 @@ export function readCodexUsage(a: Account): UsageRow {
   return { id };
 }
 
-export function collectUsage(cfg: Config, home: string): UsageRow[] {
+// Antigravity exposes no quota, so its row counts the calls the step log recorded.
+function agyCalls(home: string, now: number): number {
+  try {
+    return readSteps(home).filter((s) => s.provider === 'agy' && Date.parse(s.ts) / 1000 >= now - 86400).length;
+  } catch {
+    return 0; // An unreadable log must not break the table.
+  }
+}
+
+export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000)): UsageRow[] {
+  const calls = cfg.accounts.some((a) => a.provider === 'agy') ? agyCalls(home, now) : 0;
   return cfg.accounts.map((a) => {
     if (a.provider === 'claude') return readClaudeUsage(home, a);
     if (a.provider === 'codex') return readCodexUsage(a);
-    return { id: accountId(a) };
+    return a.provider === 'agy' ? { id: accountId(a), calls } : { id: accountId(a) };
   });
 }
 
@@ -110,7 +122,12 @@ export function renderUsage(rows: UsageRow[], now: number, warnPercent: number):
   };
   const table = [
     ['Account', '5h', 'Resets', '7d', 'Resets', 'Age'],
-    ...rows.map((r) => [r.id, ...cells(r.short), ...cells(r.long), formatAge(r.at, now)]),
+    ...rows.map((r) => [
+      r.id,
+      ...cells(r.short),
+      ...cells(r.long),
+      r.calls === undefined ? formatAge(r.at, now) : `${r.calls} calls/24h`,
+    ]),
   ];
   const widths = table[0].map((_, col) => Math.max(...table.map((line) => line[col].length)));
   return table.map((line) => line.map((cell, col) => cell.padEnd(widths[col])).join('  ').trimEnd()).join('\n');

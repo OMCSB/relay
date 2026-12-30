@@ -73,7 +73,21 @@ test('collectUsage returns one row per account, agy without windows', () => {
   const rows = collectUsage({ accounts, warnPercent: 90, shareProjects: false }, claudeHome(cache));
   assert.deepEqual(rows.map((r) => r.id), ['claude/default', 'codex/default', 'agy/default']);
   assert.equal(rows[0].short?.pct, 39);
-  assert.deepEqual(rows[2], { id: 'agy/default' });
+  assert.deepEqual(rows[2], { id: 'agy/default', calls: 0 });
+});
+
+test('agy row counts calls in the last 24 hours', () => {
+  const now = Date.UTC(2026, 11, 30, 12, 0) / 1000;
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'log'));
+  const step = (secondsAgo: number, provider: string) =>
+    JSON.stringify({ ts: new Date((now - secondsAgo) * 1000).toISOString(), event: 'tool', provider });
+  fs.writeFileSync(
+    path.join(home, 'log', 'steps.jsonl'),
+    [step(60, 'agy'), step(86399, 'agy'), step(86401, 'agy'), step(60, 'codex')].join('\n') + '\n',
+  );
+  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home, now);
+  assert.deepEqual(rows, [{ id: 'agy/default', calls: 2 }]);
 });
 
 test('renders n/a, warning marks and age', () => {
@@ -112,6 +126,18 @@ test('renders an expired window as 0% and reset', () => {
     const line = renderUsage([{ id: 'x', short: { pct: 95, resetsAt }, at: now }], now, 90).split('\n')[1];
     assert.match(line, /^x +0% +reset +n\/a +n\/a$/);
   }
+});
+
+test('unreadable log counts zero calls', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'log', 'steps.jsonl'), { recursive: true });
+  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home);
+  assert.equal(rows[0].calls, 0);
+});
+
+test('renders agy calls', () => {
+  const line = renderUsage([{ id: 'agy/default', calls: 2 }], 100000, 90).split('\n')[1];
+  assert.match(line, /^agy\/default +n\/a +n\/a +n\/a +n\/a +2 calls\/24h$/);
 });
 
 test('ignores a non-numeric at', () => {

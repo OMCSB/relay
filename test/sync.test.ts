@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig } from '../src/config.ts';
+import type { Config } from '../src/config.ts';
 import type { Ask } from '../src/links.ts';
 import { syncAll } from '../src/sync.ts';
 
@@ -20,7 +20,17 @@ function setup() {
   fs.writeFileSync(user('.claude/settings.json'), '{}\n');
   const home = env.RELAY_HOME;
   const master = path.join(home, 'global', 'AGENTS.md');
-  return { env, home, user, master, cfg: loadConfig(home, env) };
+  const cfg: Config = {
+    accounts: [
+      { provider: 'claude', name: 'default', dir: user('.claude') },
+      { provider: 'claude', name: 'devtech', dir: user('.claude-devtech') },
+      { provider: 'codex', name: 'default', dir: user('.codex') },
+      { provider: 'agy', name: 'default', dir: user('.gemini') },
+    ],
+    warnPercent: 90,
+    shareProjects: false,
+  };
+  return { env, home, user, master, cfg };
 }
 
 test('seeds the master from ~/.claude/AGENTS.md and links every target', async () => {
@@ -42,10 +52,17 @@ test('seeds through a symlinked AGENTS.md by copying its content', async () => {
   assert.equal(fs.readFileSync(user('dotfiles.md'), 'utf8'), 'rules\n');
 });
 
-test('throws when there is nothing to seed from', async () => {
-  const { env, home, user, cfg } = setup();
+test('syncAll without any AGENTS.md skips instruction links and still links shared items', async () => {
+  const { env, home, user, master, cfg } = setup();
   fs.rmSync(user('.claude/AGENTS.md'));
-  await assert.rejects(syncAll(cfg, home, never, env), { message: 'No AGENTS.md to seed from' });
+  fs.mkdirSync(user('.gemini'));
+  const report = await syncAll(cfg, home, never, env);
+  assert.deepEqual(report.filter((r) => r.result === 'skipped'), [{ target: master, result: 'skipped' }]);
+  assert.equal(fs.existsSync(master), false);
+  for (const file of ['.claude/AGENTS.md', '.claude-devtech/AGENTS.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']) {
+    assert.equal(fs.lstatSync(user(file), { throwIfNoEntry: false }), undefined, file);
+  }
+  assert.equal(fs.readlinkSync(user('.claude-devtech/settings.json')), user('.claude/settings.json'));
 });
 
 test('links shared items into non-canonical claude accounts only', async () => {
