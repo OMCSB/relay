@@ -29,7 +29,7 @@ function foldFixture(name: string): { state: ChatState; events: unknown[] } {
 test('basic fixture reduces init, tool call, text reply, and result', () => {
   const { state } = foldFixture('basic');
   assert.equal(state.status, 'ready');
-  assert.equal(state.sessionId, '1a53d70d-186d-4644-a98e-4e2dd545f781');
+  assert.equal(state.sessionId, '11111111-1111-1111-1111-111111111111');
   assert.equal(state.model, 'claude-haiku-5-5');
 
   const toolRows = Object.values(state.tools);
