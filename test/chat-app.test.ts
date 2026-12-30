@@ -318,3 +318,140 @@ test('Ctrl+C twice within 2 s on empty draft exits; once does not', async () => 
     app.unmount();
   }
 });
+
+test('Tab to transcript then Up/Down moves one item', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-nav', model: 'claude-opus' });
+    // Build a transcript where item count (6) << rendered line count (60+)
+    for (let i = 0; i < 6; i++) {
+      c.onEvent({
+        type: 'assistant',
+        message: {
+          id: `m-${i}`,
+          content: [
+            {
+              type: 'text',
+              text: Array.from({ length: 8 }, (_, j) => `block-${i}-line-${j}`).join('\n'),
+            },
+          ],
+        },
+      });
+    }
+    c.onEvent({ type: 'result' });
+    await tick(50);
+
+    // Tab to transcript
+    await app.sendKey('\t', 40);
+    // Up moves from item 5 (last) to item 4, NOT jumping near the top (block-0)
+    await app.sendKey('\x1b[A', 40);
+    const frameUp = app.stdout.latestFrame();
+    assert.match(frameUp, /block-4-line-0/, 'expected item 4 to stay visible after one Up');
+    assert.doesNotMatch(frameUp, /block-0-line-0/, 'expected Up not to jump to top of long transcript');
+
+    // Down moves back to item 5 (last) and resumes following
+    await app.sendKey('\x1b[B', 40);
+    const frameDown = app.stdout.latestFrame();
+    assert.match(frameDown, /block-5-line-7/, 'expected last item visible after Down');
+    assert.doesNotMatch(frameDown, /new lines/, 'expected following resumed at last item');
+  } finally {
+    app.unmount();
+  }
+});
+
+test('Enter on a tool item toggles that tool expansion and not another tool', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-tool', model: 'claude-opus' });
+    await app.typeText('run tools');
+    await app.sendKey('\r');
+    c.onEvent({
+      type: 'assistant',
+      message: {
+        id: 'm1',
+        content: [
+          { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo one' } },
+          { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'echo two' } },
+        ],
+      },
+    });
+    c.onEvent({
+      type: 'user',
+      message: {
+        content: [
+          { type: 'tool_result', tool_use_id: 't1', content: 'output-alpha-1\noutput-alpha-2', is_error: false },
+          { type: 'tool_result', tool_use_id: 't2', content: 'output-beta-1\noutput-beta-2', is_error: false },
+        ],
+      },
+    });
+    c.onEvent({ type: 'result' });
+    await tick(50);
+
+    // Both tools are done and collapsed initially
+    assert.doesNotMatch(app.stdout.latestFrame(), /output-alpha-1/);
+    assert.doesNotMatch(app.stdout.latestFrame(), /output-beta-1/);
+
+    // Tab to transcript, Up selects item 1 (t1, preceded by user item 0)
+    await app.sendKey('\t', 40);
+    await app.sendKey('\x1b[A', 40);
+    // Enter toggles t1 only
+    await app.sendKey('\r', 40);
+    const expandedFrame = app.stdout.latestFrame();
+    assert.match(expandedFrame, /output-alpha-1/);
+    assert.doesNotMatch(expandedFrame, /output-beta-1/);
+
+    // Enter again collapses t1
+    await app.sendKey('\r', 40);
+    const collapsedFrame = app.stdout.latestFrame();
+    assert.doesNotMatch(collapsedFrame, /output-alpha-1/);
+    assert.doesNotMatch(collapsedFrame, /output-beta-1/);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('PgUp then Down stays not-following and G resumes following', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-pg', model: 'claude-opus' });
+    for (let i = 0; i < 40; i++) {
+      c.onEvent({
+        type: 'assistant',
+        message: { id: `m-${i}`, content: [{ type: 'text', text: `item-${i}` }] },
+      });
+    }
+    c.onEvent({ type: 'result' });
+    await tick(50);
+
+    // PgUp scrolls up and leaves following
+    await app.sendKey('\x1b[5~', 40);
+    // Tab to transcript, Down moves one item forward (still well before last item)
+    await app.sendKey('\t', 40);
+    await app.sendKey('\x1b[B', 40);
+
+    // New event arrives while not following -> new lines indicator must appear
+    c.onEvent({
+      type: 'assistant',
+      message: { id: 'm-latest', content: [{ type: 'text', text: 'latest-arrival-99' }] },
+    });
+    c.onEvent({ type: 'result' });
+    await tick(50);
+
+    const scrolledFrame = app.stdout.latestFrame();
+    assert.match(scrolledFrame, /new lines/, 'expected PgUp then Down to stay not-following');
+
+    // G jumps to last item and resumes following
+    await app.sendKey('G', 40);
+    const resumedFrame = app.stdout.latestFrame();
+    assert.doesNotMatch(resumedFrame, /new lines/, 'expected G to resume following');
+    assert.match(resumedFrame, /latest-arrival-99/);
+  } finally {
+    app.unmount();
+  }
+});

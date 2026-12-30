@@ -238,6 +238,7 @@ function renderToolLines(
   expanded: Set<string>,
   indent: string,
   keyPrefix: string,
+  isSelected: boolean,
 ): React.ReactElement[] {
   const out: React.ReactElement[] = [];
   const agent = agentsById.get(row.id);
@@ -253,8 +254,8 @@ function renderToolLines(
       h(
         Box,
         { key: `${keyPrefix}-agent`, flexDirection: 'row' },
-        h(Text, { ...colorProp(noColor, stateColor) }, `${indent}${arrow} `),
-        h(Text, { wrap: 'truncate-end' }, parts.join(ascii ? ' | ' : ' · ')),
+        h(Text, { ...colorProp(noColor, stateColor), inverse: isSelected }, `${indent}${arrow} `),
+        h(Text, { inverse: isSelected, wrap: 'truncate-end' }, parts.join(ascii ? ' | ' : ' · ')),
       ),
     );
     return out;
@@ -284,10 +285,10 @@ function renderToolLines(
     h(
       Box,
       { key: `${keyPrefix}-hdr`, flexDirection: 'row' },
-      h(Text, { ...colorProp(noColor, glyphColor) }, `${indent}${glyph} `),
-      h(Text, { bold: true }, `${row.name}`),
-      row.summary ? h(Text, { dimColor: true, wrap: 'truncate-end' }, `  ${row.summary}`) : null,
-      suffix ? h(Text, { dimColor: true }, `  ${suffix}`) : null,
+      h(Text, { ...colorProp(noColor, glyphColor), inverse: isSelected }, `${indent}${glyph} `),
+      h(Text, { bold: true, inverse: isSelected }, `${row.name}`),
+      row.summary ? h(Text, { dimColor: true, inverse: isSelected, wrap: 'truncate-end' }, `  ${row.summary}`) : null,
+      suffix ? h(Text, { dimColor: true, inverse: isSelected }, `  ${suffix}`) : null,
     ),
   );
 
@@ -337,8 +338,10 @@ function buildTranscriptRows(
   g: Record<GlyphKey, string>,
   ascii: boolean,
   noColor: boolean,
-): React.ReactElement[] {
-  const { state, expanded, nowMs, account, folder } = props;
+): { rows: React.ReactElement[]; itemFirstRow: Map<number, number>; itemLastRow: Map<number, number> } {
+  const { state, expanded, nowMs, account, folder, focus, selected } = props;
+  const itemFirstRow = new Map<number, number>();
+  const itemLastRow = new Map<number, number>();
 
   if (state.items.length === 0) {
     const emptyRows: React.ReactElement[] = [];
@@ -353,7 +356,7 @@ function buildTranscriptRows(
     emptyRows.push(h(Text, { key: 'e-cta', bold: true }, '   Type a task and press Enter'));
     emptyRows.push(h(Text, { key: 'e-hints', dimColor: true }, `   ${HINTS}`));
     emptyRows.push(h(Text, { key: 'e-warn', dimColor: true }, '   Edits and commands cannot be undone from here.'));
-    return emptyRows;
+    return { rows: emptyRows, itemFirstRow, itemLastRow };
   }
 
   const agentsById = new Map<string, Agent>();
@@ -364,51 +367,83 @@ function buildTranscriptRows(
   const rows: React.ReactElement[] = [];
   for (let i = 0; i < state.items.length; i++) {
     const item = state.items[i];
+    const isSelected = focus === 'transcript' && selected === i;
     if (item.kind === 'user') {
       if (rows.length > 0) rows.push(h(Text, { key: `sp-${i}` }, ''));
+      itemFirstRow.set(i, rows.length);
       rows.push(
         h(
           Box,
           { key: `u-lbl-${i}`, flexDirection: 'row' },
-          h(Text, { ...colorProp(noColor, 'cyan'), bold: true }, ` ${g.user} you`),
-          item.queued ? h(Text, { dimColor: true }, ' (queued)') : null,
+          h(Text, { ...colorProp(noColor, 'cyan'), bold: true, inverse: isSelected }, ` ${g.user} you`),
+          item.queued ? h(Text, { dimColor: true, inverse: isSelected }, ' (queued)') : null,
         ),
       );
       const lines = item.text.split('\n');
       for (let j = 0; j < lines.length; j++) {
         rows.push(h(Text, { key: `u-${i}-${j}`, wrap: 'truncate-end' }, `   ${lines[j]}`));
       }
+      itemLastRow.set(i, rows.length - 1);
     } else if (item.kind === 'text') {
       if (item.parent && !expanded.has(item.parent)) continue;
       const indent = item.parent ? '     ' : '   ';
       if (!item.parent) {
         if (rows.length > 0) rows.push(h(Text, { key: `sp-${i}` }, ''));
+        itemFirstRow.set(i, rows.length);
         rows.push(
-          h(Text, { key: `t-lbl-${i}`, ...colorProp(noColor, 'magenta'), bold: true }, ` ${g.agent} claude`),
+          h(
+            Text,
+            { key: `t-lbl-${i}`, ...colorProp(noColor, 'magenta'), bold: true, inverse: isSelected },
+            ` ${g.agent} claude`,
+          ),
         );
+      } else {
+        itemFirstRow.set(i, rows.length);
       }
       const lines = item.text.split('\n');
       for (let j = 0; j < lines.length; j++) {
-        rows.push(h(Text, { key: `t-${i}-${j}`, wrap: 'truncate-end' }, `${indent}${lines[j]}`));
+        rows.push(
+          h(
+            Text,
+            { key: `t-${i}-${j}`, inverse: Boolean(item.parent) && j === 0 && isSelected, wrap: 'truncate-end' },
+            `${indent}${lines[j]}`,
+          ),
+        );
       }
+      itemLastRow.set(i, rows.length - 1);
     } else if (item.kind === 'tool') {
       const toolRow = state.tools[item.id];
       if (!toolRow) continue;
       if (toolRow.parent && !expanded.has(toolRow.parent)) continue;
       const indent = toolRow.parent ? '     ' : '   ';
+      itemFirstRow.set(i, rows.length);
       rows.push(
-        ...renderToolLines(toolRow, agentsById, g, ascii, noColor, nowMs, expanded, indent, `tool-${i}`),
+        ...renderToolLines(
+          toolRow,
+          agentsById,
+          g,
+          ascii,
+          noColor,
+          nowMs,
+          expanded,
+          indent,
+          `tool-${i}`,
+          isSelected,
+        ),
       );
+      itemLastRow.set(i, rows.length - 1);
     } else if (item.kind === 'notice') {
       const gutter = ascii ? '| ' : '│ ';
       const toneProps = item.tone === 'danger' ? colorProp(noColor, 'red') : { dimColor: true };
+      itemFirstRow.set(i, rows.length);
       rows.push(
-        h(Text, { key: `n-${i}`, ...toneProps }, `   ${gutter}${item.text}`),
+        h(Text, { key: `n-${i}`, ...toneProps, inverse: isSelected }, `   ${gutter}${item.text}`),
       );
+      itemLastRow.set(i, rows.length - 1);
     }
   }
 
-  return rows;
+  return { rows, itemFirstRow, itemLastRow };
 }
 
 function renderAgentPanel(
@@ -536,14 +571,20 @@ export function View(props: ViewProps): React.ReactElement {
     1; // hints
   const bodyHeight = Math.max(1, height - fixedRows);
 
-  const allTranscriptRows = buildTranscriptRows(props, g, ascii, noColor);
+  const { rows: allTranscriptRows, itemFirstRow, itemLastRow } = buildTranscriptRows(props, g, ascii, noColor);
   const showTranscriptHeader = focus === 'transcript' && allTranscriptRows.length > 0;
   const transcriptHeight = showTranscriptHeader ? Math.max(0, bodyHeight - 1) : bodyHeight;
-  const endIdx =
-    !following && selected !== undefined
-      ? Math.min(allTranscriptRows.length, Math.max(transcriptHeight, selected + 1))
-      : allTranscriptRows.length;
-  const startIdx = Math.max(0, endIdx - transcriptHeight);
+  let endIdx = allTranscriptRows.length;
+  let startIdx = Math.max(0, endIdx - transcriptHeight);
+  if (!following && selected !== undefined) {
+    const targetRow = itemFirstRow.get(selected);
+    if (targetRow !== undefined) {
+      const lastRow = itemLastRow.get(selected) ?? targetRow;
+      endIdx = Math.min(allTranscriptRows.length, Math.max(transcriptHeight, lastRow + 1));
+      startIdx = Math.min(targetRow, Math.max(0, endIdx - transcriptHeight));
+      endIdx = Math.min(allTranscriptRows.length, startIdx + transcriptHeight);
+    }
+  }
   const visibleTranscriptRows = allTranscriptRows.slice(startIdx, endIdx);
 
   const inputStart = Math.max(

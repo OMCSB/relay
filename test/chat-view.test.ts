@@ -349,3 +349,37 @@ test('focused transcript with header keeps last row visible when following', () 
   assert.match(plain, / transcript /);
   assert.match(plain, /transcript-row-40/);
 });
+
+test('selected item index maps to item row and highlights header row when not following', () => {
+  const script = `
+    import React from 'react';
+    import { render } from 'ink-testing-library';
+    import { empty } from './src/chat/editor.ts';
+    import { initialState } from './src/chat/events.ts';
+    import { View } from './src/chat/view.ts';
+    const items = [];
+    for (let i = 0; i < 6; i++) {
+      items.push({
+        kind: 'user',
+        text: Array.from({ length: 5 }, (_, j) => 'u' + i + '-l' + j).join('\\n'),
+      });
+    }
+    const state = { ...initialState(), status: 'ready', items };
+    const { lastFrame, unmount } = render(React.createElement(View, {
+      state, draft: empty, account: 'claude/default', folder: '~/Github/relay',
+      width: 120, height: 18, focus: 'transcript', selected: 1,
+      expanded: new Set(), following: false, newLines: 0, nowMs: 1000,
+      env: { NO_COLOR: '1' },
+    }));
+    process.stdout.write(JSON.stringify(lastFrame() ?? ''));
+    unmount();
+  `;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, FORCE_COLOR: '1', NO_COLOR: '' },
+    encoding: 'utf8',
+  });
+  const raw = JSON.parse(out) as string;
+  const plain = stripAnsi(raw);
+  assert.match(plain, /u1-l0/);
+  assert.match(raw, /\x1b\[7m\x1b\[1m › you\x1b\[22m\x1b\[27m/);
+});

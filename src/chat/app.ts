@@ -109,6 +109,7 @@ export function App(props: AppProps): React.ReactElement {
   const stateRef = useRef<ChatState>(chatState);
   const draftRef = useRef<Draft>(draft);
   const focusRef = useRef<'input' | 'transcript' | 'agents'>(focus);
+  const selectedRef = useRef<number | undefined>(selected);
   const followingRef = useRef<boolean>(following);
   const stoppingRef = useRef<boolean>(false);
   const quittingRef = useRef<boolean>(false);
@@ -120,6 +121,7 @@ export function App(props: AppProps): React.ReactElement {
 
   draftRef.current = draft;
   focusRef.current = focus;
+  selectedRef.current = selected;
   followingRef.current = following;
 
   const clearFlushTimer = () => {
@@ -286,16 +288,10 @@ export function App(props: AppProps): React.ReactElement {
   };
 
   const toggleExpandAt = (idx: number | undefined) => {
-    const items = stateRef.current.items;
-    const toolIds: string[] = [];
-    for (const item of items) {
-      if (item.kind === 'tool') toolIds.push(item.id);
-    }
-    if (toolIds.length === 0) return;
-    const targetId =
-      idx !== undefined && items[idx]?.kind === 'tool'
-        ? (items[idx] as { kind: 'tool'; id: string }).id
-        : toolIds[toolIds.length - 1];
+    if (idx === undefined) return;
+    const item = stateRef.current.items[idx];
+    if (!item || item.kind !== 'tool') return;
+    const targetId = item.id;
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(targetId)) next.delete(targetId);
@@ -348,23 +344,29 @@ export function App(props: AppProps): React.ReactElement {
     }
 
     if (key.pageUp || key.pageDown) {
-      const step = Math.max(1, Math.floor(size.height / 2));
-      const total = estimateLines(stateRef.current.items);
+      const total = stateRef.current.items.length;
+      if (total === 0) return;
+      const lastIdx = total - 1;
+      const step = Math.max(1, size.height - 5);
+      const base = selectedRef.current ?? lastIdx;
       if (key.pageUp) {
+        const next = Math.max(0, base - step);
+        selectedRef.current = next;
         followingRef.current = false;
+        setSelected(next);
         setFollowing(false);
-        setSelected((prev) => Math.max(0, (prev ?? total) - step));
       } else {
-        setSelected((prev) => {
-          const next = Math.min(total, (prev ?? total) + step);
-          if (next >= total) {
-            followingRef.current = true;
-            setFollowing(true);
-            setNewLines(0);
-            return undefined;
-          }
-          return next;
-        });
+        const next = Math.min(lastIdx, base + step);
+        if (next >= lastIdx) {
+          selectedRef.current = undefined;
+          followingRef.current = true;
+          setSelected(undefined);
+          setFollowing(true);
+          setNewLines(0);
+        } else {
+          selectedRef.current = next;
+          setSelected(next);
+        }
       }
       return;
     }
@@ -382,7 +384,9 @@ export function App(props: AppProps): React.ReactElement {
 
     if (focusRef.current === 'transcript') {
       const total = stateRef.current.items.length;
+      const lastIdx = Math.max(0, total - 1);
       if (input === 'G') {
+        selectedRef.current = undefined;
         followingRef.current = true;
         setFollowing(true);
         setSelected(undefined);
@@ -390,26 +394,33 @@ export function App(props: AppProps): React.ReactElement {
         return;
       }
       if (key.upArrow) {
+        if (total === 0) return;
+        const base = selectedRef.current ?? lastIdx;
+        const next = Math.max(0, base - 1);
+        selectedRef.current = next;
         followingRef.current = false;
         setFollowing(false);
-        setSelected((prev) => Math.max(0, (prev ?? Math.max(0, total - 1)) - 1));
+        setSelected(next);
         return;
       }
       if (key.downArrow) {
-        setSelected((prev) => {
-          const next = Math.min(Math.max(0, total - 1), (prev ?? Math.max(0, total - 1)) + 1);
-          if (next >= total - 1) {
-            followingRef.current = true;
-            setFollowing(true);
-            setNewLines(0);
-            return undefined;
-          }
-          return next;
-        });
+        if (total === 0) return;
+        const base = selectedRef.current ?? lastIdx;
+        const next = Math.min(lastIdx, base + 1);
+        if (next >= lastIdx) {
+          selectedRef.current = undefined;
+          followingRef.current = true;
+          setFollowing(true);
+          setSelected(undefined);
+          setNewLines(0);
+        } else {
+          selectedRef.current = next;
+          setSelected(next);
+        }
         return;
       }
       if (key.return || input === ' ') {
-        toggleExpandAt(selected);
+        toggleExpandAt(selectedRef.current);
         return;
       }
       return;
