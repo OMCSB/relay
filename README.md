@@ -51,6 +51,7 @@ relay run work                       # start Claude Code on the "work" account
 | Command | What it does |
 |---|---|
 | `relay [run [account] [--resume] [-- args...]]` | Start a CLI on an account. With no account, starts the orchestrator's account, otherwise `claude/default`. `--resume` continues the latest session in the current folder (native resume for Claude to Claude, context prompt otherwise). Arguments after `--` go to the CLI. A Claude run with no extra arguments offers takeover when it stops at a limit. |
+| `relay chat [account]` | Open the full-screen terminal chat UI for a Claude orchestrator account (defaults to the orchestrator's account, otherwise `claude/default`). |
 | `relay context [dir]` | Link shared project memory and print recent sessions for `dir` (default: current folder). |
 | `relay account list` | List accounts. |
 | `relay account add <claude\|codex\|agy> <name>` | Add an account, create its folder and sync it. |

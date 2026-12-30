@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
+import { runChat } from './chat/app.ts';
 import {
   accountId,
   findAccount,
@@ -38,6 +39,7 @@ import { collectUsage, readClaudeUsage, renderUsage } from './usage.ts';
 
 const USAGE = `Usage:
   relay [run [account] [--resume] [-- args...]]
+  relay chat [account]
   relay context [dir]
   relay account list
   relay account add <claude|codex|agy> <name>
@@ -313,6 +315,19 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
         if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
         return await launch(cfg, account, args, env);
       }
+    } else if (command === 'chat' && rest.length <= 1) {
+      if (!requireAccounts(cfg)) return 1;
+      const ref = rest[0] ?? orchestrator(cfg)?.account ?? 'claude/default';
+      if (!rest.length && ref === 'claude/default' && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
+        console.error('No claude/default account. Add it with: relay account add claude default');
+        return 1;
+      }
+      const account = runAccount(cfg, ref);
+      if (account.provider !== 'claude') {
+        console.error('relay: chat supports claude accounts only for now');
+        return 1;
+      }
+      return await runChat(cfg, home, account, env);
     } else if (command === 'context' && rest.length <= 1) {
       const dir = rest[0] ?? process.cwd();
       linkMemory(env, home, dir);

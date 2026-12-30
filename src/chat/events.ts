@@ -98,6 +98,33 @@ export function allowRule(tool: string, input: unknown): string {
   return tool;
 }
 
+export function cancelRunning(state: ChatState): ChatState {
+  let toolsChanged = false;
+  const tools: Record<string, ToolRow> = {};
+  for (const [id, row] of Object.entries(state.tools)) {
+    if (row.state === 'running') {
+      tools[id] = { ...row, state: 'cancelled' };
+      toolsChanged = true;
+    } else {
+      tools[id] = row;
+    }
+  }
+  let agentsChanged = false;
+  const agents = state.agents.map((agent) => {
+    if (agent.state === 'running') {
+      agentsChanged = true;
+      return { ...agent, state: 'cancelled' as const };
+    }
+    return agent;
+  });
+  if (!toolsChanged && !agentsChanged) return state;
+  return {
+    ...state,
+    tools: toolsChanged ? tools : state.tools,
+    agents: agentsChanged ? agents : state.agents,
+  };
+}
+
 export function reduce(
   state: ChatState,
   event: unknown,

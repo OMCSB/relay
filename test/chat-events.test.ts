@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { allowRule, initialState, reduce } from '../src/chat/events.ts';
+import { allowRule, cancelRunning, initialState, reduce } from '../src/chat/events.ts';
 import type { ChatState } from '../src/chat/events.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -214,4 +214,26 @@ test('status is not clobbered by repeated init or assistant events while stoppin
 
   const afterResult = reduce(afterAssistant, { type: 'result' }, 300, SETTINGS_PATH);
   assert.equal(afterResult.status, 'ready');
+});
+
+test('cancelRunning marks running tools and agents cancelled without touching finished rows', () => {
+  const base: ChatState = {
+    ...initialState(),
+    status: 'working',
+    tools: {
+      t1: { id: 't1', name: 'Bash', summary: 'sleep 10', state: 'running', output: '', startedMs: 10 },
+      t2: { id: 't2', name: 'Read', summary: 'a.ts', state: 'done', output: 'ok', startedMs: 5, endedMs: 8 },
+    },
+    agents: [
+      { id: 'a1', role: 'scout', description: 'scan', state: 'running', startedMs: 10, lastAction: '' },
+      { id: 'a2', role: 'impl', description: 'edit', state: 'failed', startedMs: 1, endedMs: 4, lastAction: '' },
+    ],
+  };
+  const next = cancelRunning(base);
+  assert.equal(next.tools.t1.state, 'cancelled');
+  assert.equal(next.tools.t2.state, 'done');
+  assert.equal(next.agents[0].state, 'cancelled');
+  assert.equal(next.agents[1].state, 'failed');
+  assert.equal(base.tools.t1.state, 'running');
+  assert.equal(base.agents[0].state, 'running');
 });
