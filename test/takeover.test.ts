@@ -352,3 +352,8 @@ test('logTakeover appends a step and ignores errors', () => {
   logTakeover(path.join(home, 'missing'), entry);
   assert.equal(fs.existsSync(path.join(home, 'missing')), false);
 });
+
+test('copySession reports the worst status of all copied files', () => {
+  const { from, to, transcript } = existing('main', 'theirs');
+  assert.equal(copySession(transcript, from, to).status, 'diverged');
+});

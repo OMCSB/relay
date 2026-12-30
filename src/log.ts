@@ -20,6 +20,9 @@ export interface Step {
   cwd?: string;
   source?: string;
   error?: string;
+  from?: string;
+  to?: string;
+  reason?: string;
 }
 
 export interface Tokens {
@@ -101,6 +104,7 @@ export function transcriptTokens(transcript: string): { main?: Tokens; agents: R
 
 function describe(s: Step): string {
   if (s.event === 'session') return `session ${s.source ?? ''}`.trimEnd();
+  if (s.event === 'takeover') return `takeover ${s.from} -> ${s.to} (${s.reason})`;
   if (s.event !== 'tool') return s.event.replace('-', ' ');
   const what = s.role ? `${s.tool ?? '-'} -> ${s.role}${s.roleModel ? ` (${s.roleModel})` : ''}` : (s.tool ?? '-');
   return s.outcome && s.outcome !== 'ok' ? `${what} ${s.outcome}` : what;

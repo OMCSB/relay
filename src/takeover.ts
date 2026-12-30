@@ -56,8 +56,9 @@ function lastTurn(file: string): any {
   return undefined;
 }
 
-function limitMessage(transcript: string): string | undefined {
+function limitMessage(transcript: string, sinceMs: number): string | undefined {
   const turn = lastTurn(transcript);
+  if (Date.parse(turn?.timestamp) < sinceMs) return undefined;
   if (turn?.isApiErrorMessage !== true || turn.apiError !== 'usage_limit_reached') return undefined;
   const content = turn.message?.content;
   const block = Array.isArray(content) ? content.find((c) => c?.type === 'text') : undefined;
@@ -70,12 +71,14 @@ export function takeoverDue(
   session: Step,
   usage: UsageRow | undefined,
   nowS: number,
+  // A resumed session keeps its id, so limits recorded before this launch are history.
+  sinceMs = 0,
 ): Due | undefined {
   const id = session.session;
   if (id && fs.existsSync(handoverPath(home, id))) return { reason: 'handover', detail: 'handover note written' };
-  const limit = id && steps.findLast((s) => s.event === 'limit' && s.session === id);
+  const limit = id && steps.findLast((s) => s.event === 'limit' && s.session === id && !(Date.parse(s.ts) < sinceMs));
   if (limit) return { reason: 'limit', detail: limit.error ?? 'usage limit' };
-  const message = session.transcript && limitMessage(session.transcript);
+  const message = session.transcript && limitMessage(session.transcript, sinceMs);
   if (message) return { reason: 'limit', detail: message };
   if (usage?.at === undefined || nowS - usage.at >= 600) return undefined;
   for (const [label, w] of [['5h', usage.short], ['7d', usage.long]] as const) {
@@ -140,7 +143,9 @@ export function renderMenu(from: Account, due: Due, options: Option[]): string {
   return [`Claude (${from.name}) ${due.detail}.`, 'Continue this task on:', ...lines].join('\n');
 }
 
-export type CopyStatus = 'copied' | 'same' | 'updated' | 'diverged';
+// Ordered from best to worst.
+const COPY_STATUSES = ['copied', 'same', 'updated', 'diverged'] as const;
+export type CopyStatus = (typeof COPY_STATUSES)[number];
 
 // Transcripts are append-only, so a target that is a prefix of the source is merely stale.
 function copyFile(source: string, target: string): CopyStatus {
@@ -183,14 +188,17 @@ export function copySession(transcript: string, fromDir: string, toDir: string):
   }
   // Transcript last, so an interrupted copy does not leave a session without its subagents.
   const dir = transcript.replace(/\.jsonl$/, '');
+  const statuses: CopyStatus[] = [];
   if (fs.existsSync(dir)) {
     for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const source = path.join(entry.parentPath, entry.name);
-      copyFile(source, path.join(target.replace(/\.jsonl$/, ''), path.relative(dir, source)));
+      statuses.push(copyFile(source, path.join(target.replace(/\.jsonl$/, ''), path.relative(dir, source))));
     }
   }
-  return { path: target, status: copyFile(transcript, target) };
+  statuses.push(copyFile(transcript, target));
+  const worst = Math.max(...statuses.map((s) => COPY_STATUSES.indexOf(s)));
+  return { path: target, status: COPY_STATUSES[worst] };
 }
 
 function summarise(transcript: string | undefined) {
