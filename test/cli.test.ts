@@ -39,6 +39,13 @@ test('empty config prints the add hint', () => {
   assert.equal(fs.existsSync(RELAY_HOME), false);
 });
 
+test('account add on a fresh home prints the login command', () => {
+  const { relay } = setup();
+  const out = relay('account', 'add', 'claude', 'default');
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.includes('claude   (then run /login)'), out.stdout);
+});
+
 test('run without claude/default prints its hint', () => {
   const { relay, seed } = setup();
   seed('claude/devtech', 'codex/default');

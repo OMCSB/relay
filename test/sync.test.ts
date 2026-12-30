@@ -52,10 +52,17 @@ test('seeds through a symlinked AGENTS.md by copying its content', async () => {
   assert.equal(fs.readFileSync(user('dotfiles.md'), 'utf8'), 'rules\n');
 });
 
-test('throws when there is nothing to seed from', async () => {
-  const { env, home, user, cfg } = setup();
+test('syncAll without any AGENTS.md skips instruction links and still links shared items', async () => {
+  const { env, home, user, master, cfg } = setup();
   fs.rmSync(user('.claude/AGENTS.md'));
-  await assert.rejects(syncAll(cfg, home, never, env), { message: 'No AGENTS.md to seed from' });
+  fs.mkdirSync(user('.gemini'));
+  const report = await syncAll(cfg, home, never, env);
+  assert.deepEqual(report.filter((r) => r.result === 'skipped'), [{ target: master, result: 'skipped' }]);
+  assert.equal(fs.existsSync(master), false);
+  for (const file of ['.claude/AGENTS.md', '.claude-devtech/AGENTS.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']) {
+    assert.equal(fs.lstatSync(user(file), { throwIfNoEntry: false }), undefined, file);
+  }
+  assert.equal(fs.readlinkSync(user('.claude-devtech/settings.json')), user('.claude/settings.json'));
 });
 
 test('links shared items into non-canonical claude accounts only', async () => {
