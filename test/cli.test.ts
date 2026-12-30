@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { main } from '../src/cli.ts';
+import { projectKey } from '../src/context.ts';
 
 const cli = path.join(import.meta.dirname, '..', 'src', 'cli.ts');
 
@@ -45,6 +46,27 @@ test('account add on a fresh home prints the login command', () => {
   const out = relay('account', 'add', 'claude', 'default');
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.stdout.includes('claude   (then run /login)'), out.stdout);
+  assert.ok(out.stdout.includes('Bash(relay exec *)'), out.stdout);
+  const agy = relay('account', 'add', 'agy', 'default');
+  assert.equal(agy.status, 0, agy.stderr);
+  assert.ok(agy.stdout.includes('command(...)'), agy.stdout);
+  assert.ok(agy.stdout.includes('antigravity-cli/settings.json'), agy.stdout);
+  const codex = relay('account', 'add', 'codex', 'default');
+  assert.equal(codex.status, 0, codex.stderr);
+  assert.ok(codex.stdout.includes('-s workspace-write'), codex.stdout);
+});
+
+test('context links memory and prints recent project context', () => {
+  const { tmp, HOME, RELAY_HOME, relay, seed } = setup();
+  seed('claude/default');
+  const proj = path.join(tmp, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const out = relay('context', proj);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, new RegExp(`# Project context: ${proj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(out.stdout, /none yet/);
+  const link = path.join(HOME, '.claude', 'projects', projectKey(proj), 'memory');
+  assert.equal(fs.readlinkSync(link), path.join(RELAY_HOME, 'projects', projectKey(proj), 'memory'));
 });
 
 test('run without claude/default prints its hint', () => {
@@ -471,6 +493,41 @@ test('invalid role assign leaves relay.json untouched', () => {
   assert.equal(fs.readFileSync(file, 'utf8'), before);
 });
 
+test('run --resume uses native resume for claude->claude and context prompt for claude->codex', async (t) => {
+  const s = takeoverSetup(t);
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  const proj = path.join(s.tmp, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  process.chdir(proj);
+  const realProj = process.cwd();
+
+  // No earlier session yet.
+  assert.equal(await s.run([], ['run', 'default', '--resume']), 3);
+  assert.equal(s.out[0], 'relay: no earlier session in this folder');
+  assert.deepEqual(s.calls()[0].argv, []);
+
+  // Seed a Claude session for this folder.
+  const key = projectKey(realProj);
+  const transcript = path.join(s.HOME, '.claude', 'projects', key, 'prev-1.jsonl');
+  s.write(transcript, JSON.stringify({ type: 'user', message: { content: 'ship feature' } }) + '\n');
+
+  // claude -> claude native resume (copies transcript to devtech)
+  assert.equal(await s.run([], ['run', 'devtech', '--resume']), 0);
+  assert.deepEqual(s.calls()[1], {
+    cmd: 'claude',
+    argv: ['--resume', 'prev-1'],
+    dir: path.join(s.HOME, '.claude-devtech'),
+  });
+  assert.ok(fs.existsSync(path.join(s.HOME, '.claude-devtech', 'projects', key, 'prev-1.jsonl')));
+
+  // claude -> codex prompt path
+  assert.equal(await s.run([], ['run', 'codex/default', '--resume']), 5);
+  assert.equal(s.calls()[2].cmd, 'codex');
+  assert.match(s.calls()[2].argv[0], /^Continue the work in this folder\./);
+  assert.ok(s.calls()[2].argv[0].includes('ship feature'));
+});
+
 test('unknown role subcommand prints usage', () => {
   const { relay, seed } = setup();
   seed('claude/default');
@@ -479,4 +536,18 @@ test('unknown role subcommand prints usage', () => {
     assert.equal(out.status, 2, args.join(' '));
     assert.match(out.stderr, /relay role list/);
   }
+});
+
+test('run --resume refuses passthrough args and dash-leading session ids', async (t) => {
+  const s = takeoverSetup(t);
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  const proj = path.join(s.tmp, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  process.chdir(proj);
+  assert.equal(await s.run([], ['run', 'default', '--resume', '--', '-p', 'hi']), 1);
+  // A transcript named like a flag must never reach claude as --resume <flag>.
+  s.write(path.join(s.HOME, '.claude', 'projects', projectKey(process.cwd()), '--evil.jsonl'), JSON.stringify({ type: 'user', message: { content: 'x' } }) + '\n');
+  await s.run([], ['run', 'devtech', '--resume']);
+  assert.ok(!s.calls().some((c) => c.argv.includes('--evil')));
 });

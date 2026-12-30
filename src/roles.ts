@@ -77,6 +77,7 @@ export function renderRouting(cfg: Config): string | undefined {
     'Each role below is a subagent of that name. If your tool has no such subagent, run `relay exec <role>` with the task on stdin.',
     ...bullets,
     ...(cfg.routingNotes ?? []).map((n) => `- ${n}`),
+    'Project context: at the start of a session in a project folder, run `relay context` and read its output; save durable project facts to the memory folder it names.',
     END,
   ].join('\n');
 }

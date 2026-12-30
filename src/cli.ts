@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
@@ -15,6 +16,7 @@ import {
   type Config,
   type Role,
 } from './config.ts';
+import { linkMemory, recentSessions, renderContext, SAFE_ID } from './context.ts';
 import { execArgs, launch } from './launch.ts';
 import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
@@ -35,7 +37,8 @@ import {
 import { collectUsage, readClaudeUsage, renderUsage } from './usage.ts';
 
 const USAGE = `Usage:
-  relay [run [account] [-- args...]]
+  relay [run [account] [--resume] [-- args...]]
+  relay context [dir]
   relay account list
   relay account add <claude|codex|agy> <name>
   relay sync
@@ -152,6 +155,16 @@ interface Deps {
   now?: () => number;
 }
 
+function permissionsReminder(account: Account): string {
+  const head = 'Note: relay subagents run headless through `relay exec`, so you may need permission rules:';
+  if (account.provider === 'claude') {
+    return `${head}\n  - claude: add "Bash(relay exec *)" to permissions.allow in ${path.join(account.dir, 'settings.json')}`;
+  }
+  if (account.provider === 'agy') {
+    return `${head}\n  - agy: add command(...) entries (e.g. command(npm test), command(git status)) to permissions.allow in ${path.join(account.dir, 'antigravity-cli', 'settings.json')} (headless agy auto-denies shell commands it cannot prompt for)`;
+  }
+  return `${head}\n  - codex: relay exec runs it with -s workspace-write (or -s read-only for read-only roles)`;
+}
 // Runs claude; whenever it stops at a limit or handover, offers to continue the task elsewhere.
 async function runWithTakeover(
   cfg: Config,
@@ -159,11 +172,12 @@ async function runWithTakeover(
   account: Account,
   env: NodeJS.ProcessEnv,
   { pick, now = Date.now }: Deps,
+  initialArgs: string[] = [],
 ): Promise<number> {
   // Without a terminal the default picker shows nothing.
   const shown = () => pick !== undefined || process.stdin.isTTY;
   let current = account;
-  let args: string[] = [];
+  let args: string[] = initialArgs;
   for (;;) {
     const start = now();
     const code = await launch(cfg, current, args, env);
@@ -257,19 +271,53 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
     if (command === 'run') {
       const split = rest.indexOf('--');
       const head = split < 0 ? rest : rest.slice(0, split);
-      if (head.length <= 1) {
+      const resume = head.includes('--resume');
+      const headRest = head.filter((h) => h !== '--resume');
+      if (headRest.length <= 1) {
         if (!requireAccounts(cfg)) return 1;
-        const ref = head[0] ?? orchestrator(cfg)?.account ?? 'claude/default';
-        if (!head.length && ref === 'claude/default' && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
+        const ref = headRest[0] ?? orchestrator(cfg)?.account ?? 'claude/default';
+        if (!headRest.length && ref === 'claude/default' && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
           console.error('No claude/default account. Add it with: relay account add claude default');
           return 1;
         }
         const args = split < 0 ? [] : rest.slice(split + 1);
         const account = runAccount(cfg, ref);
+        if (resume && args.length) throw new Error('--resume cannot be combined with -- args');
+        if (resume) {
+          const cwd = process.cwd();
+          const [latest] = recentSessions(cfg, env, cwd, 1);
+          if (!latest) {
+            console.log('relay: no earlier session in this folder');
+            if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
+            return await launch(cfg, account, args, env);
+          }
+          if (account.provider === 'claude' && latest.tool === 'claude') {
+            const id = path.basename(latest.transcript, '.jsonl');
+            const from = cfg.accounts.find((a) => a.provider === 'claude' && a.name === latest.account);
+            if (from && SAFE_ID.test(id)) {
+              const copied = copySession(latest.transcript, from.dir, account.dir);
+              if (copied.status !== 'diverged') {
+                return await runWithTakeover(cfg, home, account, env, deps, ['--resume', id]);
+              }
+              console.log(`relay: ${account.name} already has a different copy of this conversation; starting with context prompt.`);
+            }
+          }
+          const prompt =
+            `Continue the work in this folder. Earlier session context follows; read the full transcript at ${latest.transcript} if you need more.\n\n` +
+            renderContext(home, cwd, [latest]).replaceAll('\0', '');
+          const resumeArgs = account.provider === 'agy' ? ['-i', prompt] : [prompt];
+          if (account.provider === 'claude') return await runWithTakeover(cfg, home, account, env, deps, resumeArgs);
+          return await launch(cfg, account, resumeArgs, env);
+        }
         // Extra args mean a scripted call: no menu after it.
         if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
         return await launch(cfg, account, args, env);
       }
+    } else if (command === 'context' && rest.length <= 1) {
+      const dir = rest[0] ?? process.cwd();
+      linkMemory(env, home, dir);
+      console.log(renderContext(home, dir, recentSessions(cfg, env, dir)));
+      return 0;
     } else if (command === 'account') {
       const [action, provider, name, ...extra] = rest;
       if (action === 'list' && rest.length === 1) {
@@ -280,9 +328,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
         return 0;
       }
       if (action === 'add' && (provider === 'claude' || provider === 'codex' || provider === 'agy') && name && !extra.length) {
-        const { loginCommand, report } = await addAccount(cfg, home, provider, name, ttyAsk(), env);
+        const { account, loginCommand, report } = await addAccount(cfg, home, provider, name, ttyAsk(), env);
         printReport(report);
         console.log(`Next: ${loginCommand}`);
+        console.log(permissionsReminder(account));
         return 0;
       }
     } else if (command === 'role') {

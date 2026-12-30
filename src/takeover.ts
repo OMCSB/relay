@@ -231,7 +231,7 @@ export function copySession(transcript: string, fromDir: string, toDir: string):
   return { path: target, status: COPY_STATUSES[worst] };
 }
 
-function summarise(transcript: string | undefined) {
+export function summarise(transcript: string | undefined) {
   const requests: string[] = [];
   const files = new Set<string>();
   let reply = '';
