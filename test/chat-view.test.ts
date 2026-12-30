@@ -383,3 +383,69 @@ test('selected item index maps to item row and highlights header row when not fo
   assert.match(plain, /u1-l0/);
   assert.match(raw, /\x1b\[7m\x1b\[1m › you\x1b\[22m\x1b\[27m/);
 });
+
+test('untrusted ESC sequences and OSC 8 hyperlinks are stripped at render boundary', () => {
+  const script = `
+    import React from 'react';
+    import { render } from 'ink-testing-library';
+    import { initialState } from './src/chat/events.ts';
+    import { View } from './src/chat/view.ts';
+    const state = {
+      ...initialState(),
+      status: 'ready',
+      items: [
+        { kind: 'text', text: '\\x1b[31mred\\x1b[0m and \\x1b]8;;https://example.com\\x07link\\x1b]8;;\\x07' },
+      ],
+    };
+    const { lastFrame, unmount } = render(React.createElement(View, {
+      state,
+      draft: { lines: ['d\\x07x'], row: 0, col: 0 },
+      account: 'claude/default', folder: '~/Github/relay',
+      width: 120, height: 20, focus: 'transcript',
+      expanded: new Set(), following: true, newLines: 0, nowMs: 1000,
+      env: { NO_COLOR: '1' },
+    }));
+    process.stdout.write(JSON.stringify(lastFrame() ?? ''));
+    unmount();
+  `;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, FORCE_COLOR: '1', NO_COLOR: '' },
+    encoding: 'utf8',
+  });
+  const raw = JSON.parse(out) as string;
+  assert.equal(/\x1b\[31m|\x1b\]|\x07/.test(raw), false, `Found untrusted ESC/control in frame: ${JSON.stringify(raw)}`);
+  assert.match(raw, /   red and link /);
+  assert.match(raw, /› \x1b\[22mdx/);
+  const contentLine = raw.split('\n').find((l) => l.includes('red and link')) ?? '';
+  assert.equal(/\x1b/.test(contentLine.slice(0, contentLine.indexOf('link') + 4)), false);
+});
+
+test('narrow agent summary lead glyph reflects failed, cancelled, or done', () => {
+  const makeAgent = (id: string, state: 'done' | 'failed' | 'cancelled') => ({
+    id,
+    role: id,
+    description: id,
+    state,
+    startedMs: 0,
+    endedMs: 1000,
+    lastAction: '',
+  });
+
+  const failed = renderView({
+    width: 100,
+    state: { ...initialState(), status: 'ready', agents: [makeAgent('a', 'done'), makeAgent('b', 'failed')] },
+  });
+  assert.match(failed.plain, /✗ 2 agents:/);
+
+  const cancelled = renderView({
+    width: 100,
+    state: { ...initialState(), status: 'ready', agents: [makeAgent('a', 'done'), makeAgent('b', 'cancelled')] },
+  });
+  assert.match(cancelled.plain, /○ 2 agents:/);
+
+  const done = renderView({
+    width: 100,
+    state: { ...initialState(), status: 'ready', agents: [makeAgent('a', 'done')] },
+  });
+  assert.match(done.plain, /✓ 1 agent:/);
+});

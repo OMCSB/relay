@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { render } from 'ink';
 import React from 'react';
-import { App } from '../src/chat/app.ts';
+import { App, runChat } from '../src/chat/app.ts';
 import type { ChatProcess, startClaude } from '../src/chat/claude.ts';
 import type { Account, Config } from '../src/config.ts';
 
@@ -29,11 +29,12 @@ interface FakeCall {
   onExit(code: number | null, stderr: string): void;
   sent: string[];
   interrupts: number;
+  stops: number;
   proc: ChatProcess;
   exit(code: number | null, stderr?: string): void;
 }
 
-function makeFakeStart() {
+function makeFakeStart(onStop?: () => Promise<void> | void) {
   const calls: FakeCall[] = [];
   const start: typeof startClaude = (_cfg, _account, opts) => {
     let alive = true;
@@ -45,12 +46,18 @@ function makeFakeStart() {
       onExit: opts.onExit,
       sent: [],
       interrupts: 0,
+      stops: 0,
       proc: {
         send(text: string) {
           call.sent.push(text);
         },
         interrupt() {
           call.interrupts += 1;
+        },
+        async stop() {
+          call.stops += 1;
+          await onStop?.();
+          alive = false;
         },
         get alive() {
           return alive;
@@ -451,6 +458,172 @@ test('PgUp then Down stays not-following and G resumes following', async () => {
     const resumedFrame = app.stdout.latestFrame();
     assert.doesNotMatch(resumedFrame, /new lines/, 'expected G to resume following');
     assert.match(resumedFrame, /latest-arrival-99/);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('Ctrl+D quit awaits stop() before runChat resolves', async () => {
+  const events: string[] = [];
+  let releaseStop!: () => void;
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  const { calls, start } = makeFakeStart(async () => {
+    events.push('stop-start');
+    await stopGate;
+    events.push('stop-done');
+  });
+  const stdin = new MockStdin();
+  const stdout = new MockStdout();
+  const stderr = new PassThrough();
+
+  const done = runChat(cfg, '/tmp/relay-home', account, {}, {
+    start,
+    readUsage: () => undefined,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stderr: stderr as unknown as NodeJS.WriteStream,
+  }).then((code) => {
+    events.push('resolved');
+    return code;
+  });
+
+  await tick(30);
+  stdin.write('\x04'); // Ctrl+D on empty input
+  await tick(30);
+
+  assert.equal(calls[0].stops, 1);
+  assert.deepEqual(events, ['stop-start']);
+
+  releaseStop();
+  const code = await done;
+  assert.equal(code, 0);
+  assert.deepEqual(events, ['stop-start', 'stop-done', 'resolved']);
+});
+
+test('background result with no active user turn does not release queued message', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-bg', model: 'claude-opus' });
+    await tick();
+
+    await app.typeText('first');
+    await app.sendKey('\r');
+    await app.typeText('second');
+    await app.sendKey('\r');
+    assert.deepEqual(c.sent, ['first']);
+
+    // Simulate first result completing active turn when no process is alive -> keeps queued
+    c.onEvent({ type: 'result' });
+    await tick(30);
+    assert.deepEqual(c.sent, ['first', 'second']);
+
+    // Complete second turn so no active turn remains
+    c.onEvent({ type: 'result' });
+    await tick(30);
+
+    // Extra background result should not alter state or throw
+    c.onEvent({ type: 'result' });
+    await tick(30);
+    assert.deepEqual(c.sent, ['first', 'second']);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('queued message stays queued when result arrives while process is dead', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-dead', model: 'claude-opus' });
+    await tick();
+
+    await app.typeText('first');
+    await app.sendKey('\r');
+    await app.typeText('queued-one');
+    await app.sendKey('\r');
+    assert.deepEqual(c.sent, ['first']);
+
+    // Simulate process dying before result is processed (stop marks alive = false)
+    await c.proc.stop();
+    c.onEvent({ type: 'result' });
+    await tick(30);
+
+    assert.deepEqual(c.sent, ['first']);
+    assert.match(app.stdout.latestFrame(), /\(queued\)/);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('status stays stopping after interrupt when result arrives before onExit', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-stop', model: 'claude-opus' });
+    await tick();
+
+    await app.typeText('long task');
+    await app.sendKey('\r');
+    await app.sendKey('\x1b');
+    assert.match(app.stdout.latestFrame(), /Stopping\.\.\./);
+
+    c.onEvent({ type: 'result' });
+    await tick(30);
+    assert.match(app.stdout.latestFrame(), /Stopping\.\.\./);
+    assert.match(app.stdout.latestFrame(), /stopping/);
+
+    c.exit(130);
+    await tick(30);
+    assert.doesNotMatch(app.stdout.latestFrame(), /Stopping\.\.\./);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('transcript Up/Down skips hidden children of collapsed subagents', async () => {
+  const app = mountApp();
+  try {
+    await tick();
+    const c = app.calls[0];
+    c.onEvent({ type: 'system', subtype: 'init', session_id: 'sess-vis', model: 'claude-opus' });
+    c.onEvent({
+      type: 'assistant',
+      message: {
+        id: 'm1',
+        content: [{ type: 'tool_use', id: 'ag1', name: 'Agent', input: { subagent_type: 'scout', description: 'scan' } }],
+      },
+    });
+    // Hidden child tool under collapsed ag1
+    c.onEvent({
+      type: 'assistant',
+      parent_tool_use_id: 'ag1',
+      message: {
+        id: 'm2',
+        content: [{ type: 'tool_use', id: 'child1', name: 'Read', input: { file_path: 'secret.ts' } }],
+      },
+    });
+    c.onEvent({
+      type: 'assistant',
+      message: {
+        id: 'm3',
+        content: [{ type: 'text', text: 'visible-end' }],
+      },
+    });
+    c.onEvent({ type: 'result' });
+    await tick(50);
+
+    // Tab to transcript, Up should jump directly from visible-end (item 2) to ag1 (item 0), skipping child1 (item 1)
+    await app.sendKey('\t', 40);
+    await app.sendKey('\x1b[A', 40);
+    // Enter should toggle ag1 expansion, revealing child1 (secret.ts)
+    await app.sendKey('\r', 40);
+    assert.match(app.stdout.latestFrame(), /secret\.ts/);
   } finally {
     app.unmount();
   }

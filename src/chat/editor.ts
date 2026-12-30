@@ -30,7 +30,8 @@ function replaceLine(d: Draft, line: string, col: number): Draft {
 }
 
 function insertText(d: Draft, raw: string): Draft {
-  const normalized = raw.replace(/\r\n?/g, '\n');
+  const normalized = raw.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+  if (normalized.length === 0) return d;
   const parts = normalized.split('\n');
   const line = d.lines[d.row];
   const before = line.slice(0, d.col);

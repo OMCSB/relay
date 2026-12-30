@@ -165,29 +165,63 @@ test('assistant text events with different message ids and a result between them
   assert.equal(textItems[1].text, 'The subagent ran.');
 });
 
-test('denied Bash command with wildcard adds pattern note after rule', () => {
+test('denied Bash command with wildcard or shell operator omits copyable rule and collapses newlines', () => {
+  for (const cmd of ['rm *.log', 'echo a && echo b', 'ls | cat', 'echo $(id)', 'echo `id`', 'ls > out', 'cat < in', 'a; b', 'a || b']) {
+    let state = initialState();
+    state = reduce(
+      state,
+      {
+        type: 'result',
+        permission_denials: [
+          {
+            tool_name: 'Bash',
+            tool_use_id: 'toolu_wild',
+            tool_input: { command: cmd },
+          },
+        ],
+      },
+      100,
+      SETTINGS_PATH,
+    );
+
+    assert.deepEqual(state.denials[0], { tool: 'Bash', rule: `Bash(${cmd})` });
+    const notice = state.items.find((item) => item.kind === 'notice');
+    assert.ok(notice);
+    assert.equal(notice.text, `denied: ${cmd} — add a matching allow rule in ${SETTINGS_PATH}`);
+    assert.equal(notice.text.includes('matches as a pattern'), false);
+    assert.equal(notice.text.includes('allow with'), false);
+  }
+
+  // Exact command with newline collapses to one line
   let state = initialState();
+  state = reduce(
+    state,
+    {
+      type: 'assistant',
+      message: {
+        id: 'm_nl',
+        content: [{ type: 'tool_use', id: 't_nl', name: 'Bash', input: { command: 'echo\nhi' } }],
+      },
+    },
+    100,
+    SETTINGS_PATH,
+  );
+  assert.equal(state.tools.t_nl.summary, 'echo hi');
   state = reduce(
     state,
     {
       type: 'result',
       permission_denials: [
-        {
-          tool_name: 'Bash',
-          tool_use_id: 'toolu_wild',
-          tool_input: { command: 'rm *.log' },
-        },
+        { tool_name: 'Bash', tool_use_id: 't_nl', tool_input: { command: 'echo\nhi' } },
       ],
     },
-    100,
+    200,
     SETTINGS_PATH,
   );
-
-  assert.deepEqual(state.denials[0], { tool: 'Bash', rule: 'Bash(rm *.log)' });
   const notice = state.items.find((item) => item.kind === 'notice');
   assert.ok(notice);
-  assert.ok(notice.text.includes('Bash(rm *.log) (matches as a pattern)'));
-  assert.ok(notice.text.includes(SETTINGS_PATH));
+  assert.equal(notice.text, `allow with "Bash(echo hi)" in ${SETTINGS_PATH}`);
+  assert.equal(notice.text.includes('\n'), false);
 });
 
 test('status is not clobbered by repeated init or assistant events while stopping', () => {
@@ -216,7 +250,7 @@ test('status is not clobbered by repeated init or assistant events while stoppin
   assert.equal(afterResult.status, 'ready');
 });
 
-test('cancelRunning marks running tools and agents cancelled without touching finished rows', () => {
+test('cancelRunning marks running tools and agents cancelled with endedMs without touching finished rows', () => {
   const base: ChatState = {
     ...initialState(),
     status: 'working',
@@ -229,11 +263,90 @@ test('cancelRunning marks running tools and agents cancelled without touching fi
       { id: 'a2', role: 'impl', description: 'edit', state: 'failed', startedMs: 1, endedMs: 4, lastAction: '' },
     ],
   };
-  const next = cancelRunning(base);
+  const next = cancelRunning(base, 500);
   assert.equal(next.tools.t1.state, 'cancelled');
+  assert.equal(next.tools.t1.endedMs, 500);
   assert.equal(next.tools.t2.state, 'done');
+  assert.equal(next.tools.t2.endedMs, 8);
   assert.equal(next.agents[0].state, 'cancelled');
+  assert.equal(next.agents[0].endedMs, 500);
   assert.equal(next.agents[1].state, 'failed');
+  assert.equal(next.agents[1].endedMs, 4);
   assert.equal(base.tools.t1.state, 'running');
   assert.equal(base.agents[0].state, 'running');
+});
+
+test('stream_event text deltas accumulate and final assistant message replaces without duplication', () => {
+  let state = initialState();
+  state = reduce(
+    state,
+    { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_s1' } } },
+    100,
+    SETTINGS_PATH,
+  );
+  state = reduce(
+    state,
+    {
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hel' } },
+    },
+    110,
+    SETTINGS_PATH,
+  );
+  state = reduce(
+    state,
+    {
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'lo' } },
+    },
+    120,
+    SETTINGS_PATH,
+  );
+  let textItems = state.items.filter((item) => item.kind === 'text');
+  assert.equal(textItems.length, 1);
+  assert.equal(textItems[0].text, 'Hello');
+
+  state = reduce(
+    state,
+    {
+      type: 'assistant',
+      message: { id: 'msg_s1', content: [{ type: 'text', text: 'Hello' }] },
+    },
+    130,
+    SETTINGS_PATH,
+  );
+  textItems = state.items.filter((item) => item.kind === 'text');
+  assert.equal(textItems.length, 1);
+  assert.equal(textItems[0].text, 'Hello');
+});
+
+test('tool output over 64 KiB retains only the last 64 KiB', () => {
+  let state = initialState();
+  state = reduce(
+    state,
+    {
+      type: 'assistant',
+      message: {
+        id: 'm_big',
+        content: [{ type: 'tool_use', id: 't_big', name: 'Bash', input: { command: 'cat huge' } }],
+      },
+    },
+    100,
+    SETTINGS_PATH,
+  );
+  const big = 'A'.repeat(200 * 1024 - 4) + 'TAIL';
+  state = reduce(
+    state,
+    {
+      type: 'user',
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: 't_big', content: big, is_error: false }],
+      },
+    },
+    200,
+    SETTINGS_PATH,
+  );
+  const kept = state.tools.t_big.output;
+  assert.equal(Buffer.byteLength(kept, 'utf8'), 64 * 1024);
+  assert.ok(kept.endsWith('TAIL'));
 });

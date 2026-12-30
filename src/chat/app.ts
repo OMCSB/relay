@@ -3,7 +3,7 @@ import path from 'node:path';
 import { render, useApp, useInput, useStdout } from 'ink';
 import React, { useEffect, useRef, useState } from 'react';
 import { accountId, type Account, type Config } from '../config.ts';
-import { collectUsage } from '../usage.ts';
+import { readClaudeUsage } from '../usage.ts';
 import { startClaude, type ChatProcess } from './claude.ts';
 import { edit, empty, text, type Draft } from './editor.ts';
 import { cancelRunning, initialState, reduce, type ChatState, type Item } from './events.ts';
@@ -26,6 +26,8 @@ export interface AppProps {
   readUsage?: () => string | undefined;
   now?: () => number;
   cwd?: string;
+  onProcess?: (proc: ChatProcess | null) => void;
+  onQuit?: () => void;
 }
 
 function formatFolder(dir: string): string {
@@ -77,6 +79,26 @@ function isResultEvent(event: unknown): boolean {
   );
 }
 
+function isItemVisible(state: ChatState, expanded: Set<string>, idx: number): boolean {
+  const item = state.items[idx];
+  if (!item) return false;
+  if (item.kind === 'text') return !item.parent || expanded.has(item.parent);
+  if (item.kind === 'tool') {
+    const tool = state.tools[item.id];
+    if (!tool) return false;
+    return !tool.parent || expanded.has(tool.parent);
+  }
+  return true;
+}
+
+function visibleItemIndices(state: ChatState, expanded: Set<string>): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < state.items.length; i++) {
+    if (isItemVisible(state, expanded, i)) out.push(i);
+  }
+  return out;
+}
+
 function readSize(stream: NodeJS.WritableStream): { width: number; height: number } {
   const s = stream as { columns?: number; rows?: number };
   return {
@@ -86,7 +108,7 @@ function readSize(stream: NodeJS.WritableStream): { width: number; height: numbe
 }
 
 export function App(props: AppProps): React.ReactElement {
-  const { cfg, account, start, env, readUsage } = props;
+  const { cfg, account, start, env, readUsage, onProcess, onQuit } = props;
   const now = props.now ?? Date.now;
   const cwd = props.cwd ?? process.cwd();
   const settingsPath = path.join(account.dir, 'settings.json');
@@ -110,7 +132,9 @@ export function App(props: AppProps): React.ReactElement {
   const draftRef = useRef<Draft>(draft);
   const focusRef = useRef<'input' | 'transcript' | 'agents'>(focus);
   const selectedRef = useRef<number | undefined>(selected);
+  const expandedRef = useRef<Set<string>>(expanded);
   const followingRef = useRef<boolean>(following);
+  const activeTurnRef = useRef<boolean>(false);
   const stoppingRef = useRef<boolean>(false);
   const quittingRef = useRef<boolean>(false);
   const procRef = useRef<ChatProcess | null>(null);
@@ -122,6 +146,7 @@ export function App(props: AppProps): React.ReactElement {
   draftRef.current = draft;
   focusRef.current = focus;
   selectedRef.current = selected;
+  expandedRef.current = expanded;
   followingRef.current = following;
 
   const clearFlushTimer = () => {
@@ -182,21 +207,29 @@ export function App(props: AppProps): React.ReactElement {
 
         if (isResultEvent(event)) {
           if (wasStopping) {
-            stoppingRef.current = false;
-            setStopping(false);
-            next = restoreQueuedToDraft(next);
+            activeTurnRef.current = false;
+            next = restoreQueuedToDraft({ ...next, status: 'stopping' });
             commitState(next, true);
             return;
           }
+          if (!activeTurnRef.current) {
+            commitState({ ...next, status: prevStatus }, true);
+            return;
+          }
+          activeTurnRef.current = false;
           const qIdx = next.items.findIndex((item) => item.kind === 'user' && item.queued);
           if (qIdx !== -1) {
-            const queuedItem = next.items[qIdx] as { kind: 'user'; text: string; queued?: boolean };
-            const items = next.items.slice();
-            items[qIdx] = { kind: 'user', text: queuedItem.text };
-            next = { ...next, status: 'working', items, lastEventMs: t };
-            commitState(next, true);
-            procRef.current?.send(queuedItem.text);
-            return;
+            const proc = procRef.current;
+            if (proc && proc.alive) {
+              const queuedItem = next.items[qIdx] as { kind: 'user'; text: string; queued?: boolean };
+              const items = next.items.slice();
+              items[qIdx] = { kind: 'user', text: queuedItem.text };
+              activeTurnRef.current = true;
+              next = { ...next, status: 'working', items, lastEventMs: t };
+              commitState(next, true);
+              proc.send(queuedItem.text);
+              return;
+            }
           }
           commitState(next, true);
           return;
@@ -206,10 +239,12 @@ export function App(props: AppProps): React.ReactElement {
       },
       onExit(code: number | null, stderr: string) {
         procRef.current = null;
+        onProcess?.(null);
+        activeTurnRef.current = false;
         clearFlushTimer();
         if (quittingRef.current) return;
 
-        let next: ChatState = { ...cancelRunning(stateRef.current), status: 'stopped' };
+        let next: ChatState = { ...cancelRunning(stateRef.current, now()), status: 'stopped' };
         next = restoreQueuedToDraft(next);
 
         if (stoppingRef.current) {
@@ -240,6 +275,7 @@ export function App(props: AppProps): React.ReactElement {
       },
     });
     procRef.current = proc;
+    onProcess?.(proc);
     return proc;
   };
 
@@ -248,7 +284,6 @@ export function App(props: AppProps): React.ReactElement {
     return () => {
       quittingRef.current = true;
       clearFlushTimer();
-      procRef.current?.interrupt();
     };
   }, []);
 
@@ -279,12 +314,22 @@ export function App(props: AppProps): React.ReactElement {
   }, [readUsage]);
 
   const doInterrupt = () => {
+    activeTurnRef.current = false;
     stoppingRef.current = true;
     setStopping(true);
-    let next: ChatState = { ...cancelRunning(stateRef.current), status: 'stopping' };
+    let next: ChatState = { ...cancelRunning(stateRef.current, now()), status: 'stopping' };
     next = restoreQueuedToDraft(next);
     commitState(next, true);
     procRef.current?.interrupt();
+  };
+
+  const requestQuit = () => {
+    quittingRef.current = true;
+    if (onQuit) {
+      onQuit();
+    } else {
+      exit();
+    }
   };
 
   const toggleExpandAt = (idx: number | undefined) => {
@@ -318,8 +363,7 @@ export function App(props: AppProps): React.ReactElement {
       }
       const t = now();
       if (lastCtrlCRef.current > 0 && t - lastCtrlCRef.current <= CTRL_C_WINDOW_MS) {
-        quittingRef.current = true;
-        exit();
+        requestQuit();
         return;
       }
       lastCtrlCRef.current = t;
@@ -328,8 +372,7 @@ export function App(props: AppProps): React.ReactElement {
 
     if (key.ctrl && input.toLowerCase() === 'd') {
       if (text(draftRef.current).length === 0) {
-        quittingRef.current = true;
-        exit();
+        requestQuit();
       }
       return;
     }
@@ -344,26 +387,43 @@ export function App(props: AppProps): React.ReactElement {
     }
 
     if (key.pageUp || key.pageDown) {
-      const total = stateRef.current.items.length;
-      if (total === 0) return;
-      const lastIdx = total - 1;
+      const visible = visibleItemIndices(stateRef.current, expandedRef.current);
+      if (visible.length === 0) return;
+      const lastPos = visible.length - 1;
       const step = Math.max(1, size.height - 5);
-      const base = selectedRef.current ?? lastIdx;
+      const curIdx = selectedRef.current;
+      const curPos =
+        curIdx === undefined
+          ? lastPos
+          : (() => {
+              const found = visible.indexOf(curIdx);
+              if (found !== -1) return found;
+              let nearest = lastPos;
+              for (let i = 0; i < visible.length; i++) {
+                if (visible[i] >= curIdx) {
+                  nearest = i;
+                  break;
+                }
+              }
+              return nearest;
+            })();
       if (key.pageUp) {
-        const next = Math.max(0, base - step);
+        const nextPos = Math.max(0, curPos - step);
+        const next = visible[nextPos];
         selectedRef.current = next;
         followingRef.current = false;
         setSelected(next);
         setFollowing(false);
       } else {
-        const next = Math.min(lastIdx, base + step);
-        if (next >= lastIdx) {
+        const nextPos = Math.min(lastPos, curPos + step);
+        if (nextPos >= lastPos) {
           selectedRef.current = undefined;
           followingRef.current = true;
           setSelected(undefined);
           setFollowing(true);
           setNewLines(0);
         } else {
+          const next = visible[nextPos];
           selectedRef.current = next;
           setSelected(next);
         }
@@ -383,8 +443,8 @@ export function App(props: AppProps): React.ReactElement {
     }
 
     if (focusRef.current === 'transcript') {
-      const total = stateRef.current.items.length;
-      const lastIdx = Math.max(0, total - 1);
+      const visible = visibleItemIndices(stateRef.current, expandedRef.current);
+      const lastPos = visible.length - 1;
       if (input === 'G') {
         selectedRef.current = undefined;
         followingRef.current = true;
@@ -394,9 +454,26 @@ export function App(props: AppProps): React.ReactElement {
         return;
       }
       if (key.upArrow) {
-        if (total === 0) return;
-        const base = selectedRef.current ?? lastIdx;
-        const next = Math.max(0, base - 1);
+        if (visible.length === 0) return;
+        const curIdx = selectedRef.current;
+        let nextPos: number;
+        if (curIdx === undefined) {
+          nextPos = Math.max(0, lastPos - 1);
+        } else {
+          const found = visible.indexOf(curIdx);
+          if (found !== -1) {
+            nextPos = Math.max(0, found - 1);
+          } else {
+            nextPos = 0;
+            for (let i = visible.length - 1; i >= 0; i--) {
+              if (visible[i] < curIdx) {
+                nextPos = i;
+                break;
+              }
+            }
+          }
+        }
+        const next = visible[nextPos];
         selectedRef.current = next;
         followingRef.current = false;
         setFollowing(false);
@@ -404,16 +481,33 @@ export function App(props: AppProps): React.ReactElement {
         return;
       }
       if (key.downArrow) {
-        if (total === 0) return;
-        const base = selectedRef.current ?? lastIdx;
-        const next = Math.min(lastIdx, base + 1);
-        if (next >= lastIdx) {
+        if (visible.length === 0) return;
+        const curIdx = selectedRef.current;
+        let nextPos: number;
+        if (curIdx === undefined) {
+          nextPos = lastPos;
+        } else {
+          const found = visible.indexOf(curIdx);
+          if (found !== -1) {
+            nextPos = Math.min(lastPos, found + 1);
+          } else {
+            nextPos = lastPos;
+            for (let i = 0; i < visible.length; i++) {
+              if (visible[i] > curIdx) {
+                nextPos = i;
+                break;
+              }
+            }
+          }
+        }
+        if (nextPos >= lastPos) {
           selectedRef.current = undefined;
           followingRef.current = true;
           setFollowing(true);
           setSelected(undefined);
           setNewLines(0);
         } else {
+          const next = visible[nextPos];
           selectedRef.current = next;
           setSelected(next);
         }
@@ -460,6 +554,7 @@ export function App(props: AppProps): React.ReactElement {
       if (!proc) {
         proc = spawnProcess(stateRef.current.sessionId);
       }
+      activeTurnRef.current = true;
       const next: ChatState = {
         ...stateRef.current,
         status: 'working',
@@ -531,58 +626,98 @@ export async function runChat(
   home: string,
   account: Account,
   env: NodeJS.ProcessEnv,
+  opts?: {
+    start?: typeof startClaude;
+    readUsage?: () => string | undefined;
+    stdin?: NodeJS.ReadStream;
+    stdout?: NodeJS.WriteStream;
+    stderr?: NodeJS.WriteStream;
+  },
 ): Promise<number> {
-  const id = accountId(account);
-  const readUsage = (): string | undefined => {
+  const defaultReadUsage = (): string | undefined => {
     const nowS = Math.floor(Date.now() / 1000);
-    const row = collectUsage(cfg, home, nowS).find((r) => r.id === id);
+    const row = readClaudeUsage(home, account);
     if (!row?.short) return undefined;
     const pct = row.short.resetsAt !== undefined && row.short.resetsAt <= nowS ? 0 : Math.floor(row.short.pct);
     return `5h ${pct}%`;
   };
 
-  const instance = render(
+  let activeProc: ChatProcess | null = null;
+  let instance!: ReturnType<typeof render>;
+  let shutdownPromise: Promise<void> | null = null;
+
+  const removeListeners = () => {
+    process.removeListener('uncaughtException', onFatal);
+    process.removeListener('unhandledRejection', onFatal);
+    process.removeListener('SIGTERM', onSigTerm);
+    process.removeListener('SIGHUP', onSigHup);
+  };
+
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      try {
+        await activeProc?.stop();
+      } finally {
+        instance.unmount();
+        removeListeners();
+      }
+    })();
+    return shutdownPromise;
+  };
+
+  const onFatal = (err: unknown) => {
+    void shutdown().finally(() => {
+      process.nextTick(() => {
+        throw err;
+      });
+    });
+  };
+  const onSigTerm = () => {
+    void shutdown().finally(() => {
+      process.exit(0);
+    });
+  };
+  const onSigHup = () => {
+    void shutdown().finally(() => {
+      process.exit(0);
+    });
+  };
+
+  instance = render(
     h(App, {
       cfg,
       account,
-      start: startClaude,
+      start: opts?.start ?? startClaude,
       env,
-      readUsage,
+      readUsage: opts?.readUsage ?? defaultReadUsage,
+      onProcess: (proc) => {
+        activeProc = proc;
+      },
+      onQuit: () => {
+        void shutdown();
+      },
     }),
     {
       alternateScreen: true,
       exitOnCtrlC: false,
       maxFps: 10,
+      ...(opts?.stdin ? { stdin: opts.stdin } : {}),
+      ...(opts?.stdout ? { stdout: opts.stdout } : {}),
+      ...(opts?.stderr ? { stderr: opts.stderr } : {}),
     },
   );
-
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    instance.unmount();
-  };
-
-  const onFatal = (err: unknown) => {
-    cleanup();
-    throw err;
-  };
-  const onSigTerm = () => {
-    cleanup();
-    process.exit(0);
-  };
 
   process.once('uncaughtException', onFatal);
   process.once('unhandledRejection', onFatal);
   process.once('SIGTERM', onSigTerm);
+  process.once('SIGHUP', onSigHup);
 
   try {
     await instance.waitUntilExit();
+    await shutdown();
     return 0;
   } finally {
-    process.removeListener('uncaughtException', onFatal);
-    process.removeListener('unhandledRejection', onFatal);
-    process.removeListener('SIGTERM', onSigTerm);
-    cleanup();
+    await shutdown();
   }
 }

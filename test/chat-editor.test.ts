@@ -231,4 +231,11 @@ describe('chat editor', () => {
     const after = edit(d, { input: 'w', ctrl: true });
     assert.deepEqual(after, { lines: ['hi '], row: 0, col: 3 });
   });
+
+  it('pasting text with control characters drops them except newline and tab', () => {
+    const d = edit(empty, { input: 'a\x07b' });
+    assert.equal(text(d), 'ab');
+    const withNlTab = edit(empty, { input: 'a\x07\tb\nc\x1b[31md' });
+    assert.equal(text(withNlTab), 'a\tb\nc[31md');
+  });
 });

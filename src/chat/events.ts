@@ -23,7 +23,7 @@ export interface Agent {
 
 export type Item =
   | { kind: 'user'; text: string; queued?: boolean }
-  | { kind: 'text'; text: string; parent?: string; messageId?: string }
+  | { kind: 'text'; text: string; parent?: string; messageId?: string; streaming?: boolean }
   | { kind: 'tool'; id: string }
   | { kind: 'notice'; text: string; tone: 'muted' | 'danger' };
 
@@ -36,6 +36,7 @@ export interface ChatState {
   agents: Agent[];
   denials: { tool: string; rule: string }[];
   lastEventMs: number;
+  streamMessageIds?: Record<string, string>;
 }
 
 export function initialState(): ChatState {
@@ -61,9 +62,23 @@ function firstString(obj: Record<string, unknown>, keys: string[]): string {
   return '';
 }
 
+const MAX_TOOL_OUTPUT_BYTES = 64 * 1024;
+const UNEXACT_BASH_RE = /\*|&&|\|\||;|\||\$\(|`|>|</;
+
+function oneLine(s: string): string {
+  return s.replace(/[\r\n]+/g, ' ');
+}
+
+// shortcut: keeps last 64 KiB per tool, raise if users need full logs
+function capOutput(output: string): string {
+  if (Buffer.byteLength(output, 'utf8') <= MAX_TOOL_OUTPUT_BYTES) return output;
+  const buf = Buffer.from(output, 'utf8');
+  return buf.subarray(buf.length - MAX_TOOL_OUTPUT_BYTES).toString('utf8');
+}
+
 function summarizeInput(input: unknown): string {
   if (!isRecord(input)) return '';
-  return firstString(input, ['command', 'file_path', 'pattern', 'description']).slice(0, 80);
+  return oneLine(firstString(input, ['command', 'file_path', 'pattern', 'description'])).slice(0, 80);
 }
 
 function extractOutput(content: unknown): string {
@@ -98,12 +113,16 @@ export function allowRule(tool: string, input: unknown): string {
   return tool;
 }
 
-export function cancelRunning(state: ChatState): ChatState {
+export function cancelRunning(state: ChatState, nowMs?: number): ChatState {
   let toolsChanged = false;
   const tools: Record<string, ToolRow> = {};
   for (const [id, row] of Object.entries(state.tools)) {
     if (row.state === 'running') {
-      tools[id] = { ...row, state: 'cancelled' };
+      tools[id] = {
+        ...row,
+        state: 'cancelled',
+        ...(nowMs !== undefined ? { endedMs: nowMs } : {}),
+      };
       toolsChanged = true;
     } else {
       tools[id] = row;
@@ -113,7 +132,11 @@ export function cancelRunning(state: ChatState): ChatState {
   const agents = state.agents.map((agent) => {
     if (agent.state === 'running') {
       agentsChanged = true;
-      return { ...agent, state: 'cancelled' as const };
+      return {
+        ...agent,
+        state: 'cancelled' as const,
+        ...(nowMs !== undefined ? { endedMs: nowMs } : {}),
+      };
     }
     return agent;
   });
@@ -163,6 +186,61 @@ export function reduce(
       return { ...state, lastEventMs: nowMs };
     }
 
+    if (event.type === 'stream_event') {
+      const se = isRecord(event.event) ? event.event : undefined;
+      if (!se || typeof se.type !== 'string') return { ...state, lastEventMs: nowMs };
+      const parent = typeof event.parent_tool_use_id === 'string' ? event.parent_tool_use_id : undefined;
+      const key = parent ?? '';
+
+      if (se.type === 'message_start') {
+        const msg = isRecord(se.message) ? se.message : undefined;
+        const msgId = msg && typeof msg.id === 'string' ? msg.id : undefined;
+        if (!msgId) return { ...state, lastEventMs: nowMs };
+        return {
+          ...state,
+          streamMessageIds: { ...state.streamMessageIds, [key]: msgId },
+          lastEventMs: nowMs,
+        };
+      }
+
+      if (se.type === 'content_block_delta') {
+        const delta = isRecord(se.delta) ? se.delta : undefined;
+        if (!delta || delta.type !== 'text_delta' || typeof delta.text !== 'string') {
+          return { ...state, lastEventMs: nowMs };
+        }
+        const messageId = state.streamMessageIds?.[key];
+        const status = state.status === 'stopping' ? state.status : 'working';
+        let items = state.items;
+        const existingIdx =
+          messageId !== undefined
+            ? items.findLastIndex(
+                (item) =>
+                  item.kind === 'text' &&
+                  item.parent === parent &&
+                  item.messageId === messageId,
+              )
+            : -1;
+
+        if (existingIdx !== -1) {
+          const prev = items[existingIdx] as Extract<Item, { kind: 'text' }>;
+          items = items.slice();
+          items[existingIdx] = { ...prev, text: prev.text + delta.text, streaming: true };
+        } else {
+          const item: Item = {
+            kind: 'text',
+            text: delta.text,
+            streaming: true,
+            ...(parent ? { parent } : {}),
+            ...(messageId !== undefined ? { messageId } : {}),
+          };
+          items = [...items, item];
+        }
+        return { ...state, status, items, lastEventMs: nowMs };
+      }
+
+      return { ...state, lastEventMs: nowMs };
+    }
+
     if (event.type === 'assistant') {
       const message = isRecord(event.message) ? event.message : undefined;
       const content = message && Array.isArray(message.content) ? message.content : undefined;
@@ -180,8 +258,23 @@ export function reduce(
 
         if (block.type === 'text' && typeof block.text === 'string') {
           if (status !== 'stopping') status = 'working';
+          const streamIdx =
+            messageId !== undefined
+              ? items.findLastIndex(
+                  (item) =>
+                    item.kind === 'text' &&
+                    item.parent === parent &&
+                    item.messageId === messageId &&
+                    item.streaming === true,
+                )
+              : -1;
           const last = items.at(-1);
-          if (
+          if (streamIdx !== -1) {
+            const prev = items[streamIdx] as Extract<Item, { kind: 'text' }>;
+            items = items.slice();
+            const { streaming: _s, ...rest } = prev;
+            items[streamIdx] = { ...rest, text: block.text };
+          } else if (
             last &&
             last.kind === 'text' &&
             last.parent === parent &&
@@ -273,7 +366,7 @@ export function reduce(
         }
         const toolId = block.tool_use_id;
         const toolState: ToolState = block.is_error === true ? 'failed' : 'done';
-        const output = extractOutput(block.content);
+        const output = capOutput(extractOutput(block.content));
         const existing = tools[toolId];
         if (existing) {
           tools = {
@@ -310,10 +403,12 @@ export function reduce(
           const rule = allowRule(entry.tool_name, entry.tool_input);
           const command =
             isRecord(entry.tool_input) && typeof entry.tool_input.command === 'string'
-              ? entry.tool_input.command
+              ? oneLine(entry.tool_input.command.trim())
               : '';
-          const patternNote =
-            entry.tool_name === 'Bash' && command.includes('*') ? ' (matches as a pattern)' : '';
+          const unexactBash = entry.tool_name === 'Bash' && UNEXACT_BASH_RE.test(command);
+          const noticeText = unexactBash
+            ? `denied: ${command} — add a matching allow rule in ${settingsPath}`
+            : `allow with "${oneLine(rule)}" in ${settingsPath}`;
           if (typeof entry.tool_use_id === 'string' && tools[entry.tool_use_id]) {
             const existing = tools[entry.tool_use_id];
             tools = {
@@ -330,7 +425,7 @@ export function reduce(
             ...items,
             {
               kind: 'notice',
-              text: `Permission denied: ${rule}${patternNote}. Add to ${settingsPath} to allow.`,
+              text: noticeText,
               tone: 'danger',
             },
           ];

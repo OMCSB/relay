@@ -65,6 +65,14 @@ const FAILED_TAIL_LINES = 5;
 const SPINNER_DELAY_MS = 300;
 const PANEL_MIN_WIDTH = 110;
 
+export function clean(s: string): string {
+  return s
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b.?/g, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
 export function glyphs(env: NodeJS.ProcessEnv): Record<GlyphKey, string> {
   return env.RELAY_ASCII === '1' ? { ...ASCII_GLYPHS } : { ...UNICODE_GLYPHS };
 }
@@ -156,11 +164,11 @@ function buildStatusLine(
   const prefix = ' relay  ';
 
   const make = (includeSession: boolean, includeFolder: boolean, includeModel: boolean): string => {
-    const parts: string[] = [account];
-    if (includeModel && state.model) parts.push(state.model);
-    if (includeFolder && folder) parts.push(folder);
-    if (includeSession && sessionPart) parts.push(sessionPart);
-    if (usage) parts.push(usage);
+    const parts: string[] = [clean(account)];
+    if (includeModel && state.model) parts.push(clean(state.model));
+    if (includeFolder && folder) parts.push(clean(folder));
+    if (includeSession && sessionPart) parts.push(clean(sessionPart));
+    if (usage) parts.push(clean(usage));
     parts.push(stateLabel);
     return prefix + parts.join(sep);
   };
@@ -203,7 +211,7 @@ function renderInputRow(
   noColor: boolean,
 ): React.ReactElement {
   const prompt = rowIndex === 0 ? ` ${g.user} ` : '   ';
-  const { text, expandedCol } = expandTabsWithCol(line, col);
+  const { text, expandedCol } = expandTabsWithCol(clean(line), col);
 
   if (!showCursor || !isCursorRow) {
     return h(
@@ -248,8 +256,8 @@ function renderToolLines(
     const arrow = isExp ? g.expanded : g.collapsed;
     const elapsed = formatElapsed(agent.startedMs, agent.endedMs ?? nowMs);
     const stateColor = agent.state === 'failed' ? 'red' : agent.state === 'done' ? 'green' : 'magenta';
-    const parts = [`${agent.role}`, agent.state, elapsed];
-    if (agent.lastAction) parts.push(agent.lastAction);
+    const parts = [clean(agent.role), agent.state, elapsed];
+    if (agent.lastAction) parts.push(clean(agent.lastAction));
     out.push(
       h(
         Box,
@@ -286,17 +294,18 @@ function renderToolLines(
       Box,
       { key: `${keyPrefix}-hdr`, flexDirection: 'row' },
       h(Text, { ...colorProp(noColor, glyphColor), inverse: isSelected }, `${indent}${glyph} `),
-      h(Text, { bold: true, inverse: isSelected }, `${row.name}`),
-      row.summary ? h(Text, { dimColor: true, inverse: isSelected, wrap: 'truncate-end' }, `  ${row.summary}`) : null,
+      h(Text, { bold: true, inverse: isSelected }, `${clean(row.name)}`),
+      row.summary ? h(Text, { dimColor: true, inverse: isSelected, wrap: 'truncate-end' }, `  ${clean(row.summary)}`) : null,
       suffix ? h(Text, { dimColor: true, inverse: isSelected }, `  ${suffix}`) : null,
     ),
   );
 
   const gutter = ascii ? '| ' : '│ ';
   const isExp = expanded.has(row.id);
-  if (row.output && (row.state === 'failed' || isExp)) {
+  const safeOutput = clean(row.output);
+  if (safeOutput && (row.state === 'failed' || isExp)) {
     if (isExp) {
-      const allLines = row.output.replace(/\n+$/, '').split('\n');
+      const allLines = safeOutput.replace(/\n+$/, '').split('\n');
       for (let i = 0; i < allLines.length; i++) {
         out.push(
           h(
@@ -307,7 +316,7 @@ function renderToolLines(
         );
       }
     } else {
-      const { lines, omitted } = tailLines(row.output, FAILED_TAIL_LINES);
+      const { lines, omitted } = tailLines(safeOutput, FAILED_TAIL_LINES);
       if (omitted > 0) {
         const dots = ascii ? '...' : '…';
         out.push(
@@ -379,7 +388,7 @@ function buildTranscriptRows(
           item.queued ? h(Text, { dimColor: true, inverse: isSelected }, ' (queued)') : null,
         ),
       );
-      const lines = item.text.split('\n');
+      const lines = clean(item.text).split('\n');
       for (let j = 0; j < lines.length; j++) {
         rows.push(h(Text, { key: `u-${i}-${j}`, wrap: 'truncate-end' }, `   ${lines[j]}`));
       }
@@ -400,7 +409,7 @@ function buildTranscriptRows(
       } else {
         itemFirstRow.set(i, rows.length);
       }
-      const lines = item.text.split('\n');
+      const lines = clean(item.text).split('\n');
       for (let j = 0; j < lines.length; j++) {
         rows.push(
           h(
@@ -437,7 +446,7 @@ function buildTranscriptRows(
       const toneProps = item.tone === 'danger' ? colorProp(noColor, 'red') : { dimColor: true };
       itemFirstRow.set(i, rows.length);
       rows.push(
-        h(Text, { key: `n-${i}`, ...toneProps, inverse: isSelected }, `   ${gutter}${item.text}`),
+        h(Text, { key: `n-${i}`, ...toneProps, inverse: isSelected }, `   ${gutter}${clean(item.text)}`),
       );
       itemLastRow.set(i, rows.length - 1);
     }
@@ -480,18 +489,19 @@ function renderAgentPanel(
     const glyph = toolGlyph(a, g, nowMs, ascii);
     const elapsed = formatElapsed(a.startedMs, a.endedMs ?? nowMs);
     const gColor = a.state === 'failed' ? 'red' : a.state === 'done' ? 'green' : 'magenta';
-    const gap = Math.max(1, innerWidth - 4 - a.role.length - elapsed.length);
+    const role = clean(a.role);
+    const gap = Math.max(1, innerWidth - 4 - role.length - elapsed.length);
     rows.push(
       h(
         Box,
         { key: `ag-${a.id}`, flexDirection: 'row' },
         h(Text, { ...colorProp(noColor, gColor) }, ` ${glyph} `),
-        h(Text, { bold: a.state === 'running', wrap: 'truncate-end' }, `${a.role}${' '.repeat(gap)}${elapsed}`),
+        h(Text, { bold: a.state === 'running', wrap: 'truncate-end' }, `${role}${' '.repeat(gap)}${elapsed}`),
       ),
     );
     if (a.lastAction && rows.length < height) {
       rows.push(
-        h(Text, { key: `ag-act-${a.id}`, dimColor: true, wrap: 'truncate-end' }, `     ${a.lastAction}`),
+        h(Text, { key: `ag-act-${a.id}`, dimColor: true, wrap: 'truncate-end' }, `     ${clean(a.lastAction)}`),
       );
     }
   }
@@ -512,11 +522,19 @@ function renderAgentSummary(
   focused: boolean,
 ): React.ReactElement {
   const running = agents.find((a) => a.state === 'running');
-  const lead = running ? spinnerGlyph(nowMs, running.startedMs, ascii) : g.done;
+  const hasFailed = agents.some((a) => a.state === 'failed');
+  const hasCancelled = agents.some((a) => a.state === 'cancelled');
+  const lead = running
+    ? spinnerGlyph(nowMs, running.startedMs, ascii)
+    : hasFailed
+      ? g.failed
+      : hasCancelled
+        ? g.stopped
+        : g.done;
   const label = agents.length === 1 ? '1 agent' : `${agents.length} agents`;
   const sep = ascii ? ' | ' : ' · ';
   const list = agents
-    .map((a) => `${a.role} ${formatElapsed(a.startedMs, a.endedMs ?? nowMs)}`)
+    .map((a) => `${clean(a.role)} ${formatElapsed(a.startedMs, a.endedMs ?? nowMs)}`)
     .join(sep);
 
   return h(
@@ -660,7 +678,7 @@ export function View(props: ViewProps): React.ReactElement {
       ? renderAgentSummary(state.agents, g, ascii, noColor, nowMs, focus === 'agents')
       : null,
     banner
-      ? h(Text, { ...colorProp(noColor, 'red'), bold: true, wrap: 'truncate-end' }, ` ${banner}`)
+      ? h(Text, { ...colorProp(noColor, 'red'), bold: true, wrap: 'truncate-end' }, ` ${clean(banner)}`)
       : null,
     h(Text, { dimColor: true, wrap: 'truncate-end' }, botDivider),
     h(Box, { flexDirection: 'column', height: visibleInputRows }, ...inputElements),

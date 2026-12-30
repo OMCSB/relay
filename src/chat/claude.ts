@@ -7,6 +7,7 @@ const MAX_STDERR_BYTES = 4096;
 export interface ChatProcess {
   send(text: string): void;
   interrupt(): void;
+  stop(): Promise<void>;
   readonly alive: boolean;
 }
 
@@ -17,6 +18,7 @@ export function claudeArgs(resume?: string): string[] {
     'stream-json',
     '--output-format',
     'stream-json',
+    '--include-partial-messages',
     '--verbose',
     '--permission-prompts',
     'none',
@@ -40,11 +42,33 @@ export function startClaude(
     cwd: opts.cwd,
     env: launchEnv(cfg, account, opts.env ?? process.env),
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true,
   });
 
   let exited = false;
   let stdoutBuf = '';
   let stderrBuf = Buffer.alloc(0);
+  let closeResolve: (() => void) | null = null;
+  let stopPromise: Promise<void> | null = null;
+  const closePromise = new Promise<void>((resolve) => {
+    closeResolve = resolve;
+  });
+
+  const killGroup = (signal: NodeJS.Signals) => {
+    const pid = child.pid;
+    if (pid === undefined) return;
+    try {
+      process.kill(-pid, signal);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ESRCH') {
+        try {
+          child.kill(signal);
+        } catch {
+          // Ignore if process already exited.
+        }
+      }
+    }
+  };
 
   const emitLine = (raw: string) => {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
@@ -62,13 +86,18 @@ export function startClaude(
   const finish = (code: number | null, fallbackStderr?: string) => {
     if (exited) return;
     exited = true;
-    if (stdoutBuf) {
-      const tail = stdoutBuf;
-      stdoutBuf = '';
-      emitLine(tail);
-    }
     const stderr = stderrBuf.length > 0 ? stderrBuf.toString('utf8') : (fallbackStderr ?? '');
-    opts.onExit(code, stderr);
+    try {
+      if (stdoutBuf) {
+        const tail = stdoutBuf;
+        stdoutBuf = '';
+        emitLine(tail);
+      }
+    } finally {
+      closeResolve?.();
+      closeResolve = null;
+      opts.onExit(code, stderr);
+    }
   };
 
   child.stdin.on('error', () => {
@@ -117,11 +146,36 @@ export function startClaude(
     },
     interrupt() {
       if (!isAlive()) return;
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore if process already exited.
-      }
+      killGroup('SIGINT');
+    },
+    stop(): Promise<void> {
+      if (stopPromise) return stopPromise;
+      if (exited) return Promise.resolve();
+      stopPromise = (async () => {
+        try {
+          if (!child.stdin.destroyed && !child.stdin.writableEnded) {
+            child.stdin.end();
+          }
+        } catch {
+          // Ignore errors closing stdin.
+        }
+        killGroup('SIGTERM');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), 2000);
+          timer.unref?.();
+        });
+        const outcome = await Promise.race([
+          closePromise.then(() => 'closed' as const),
+          timedOut,
+        ]);
+        if (timer) clearTimeout(timer);
+        if (outcome === 'timeout') {
+          killGroup('SIGKILL');
+          await closePromise;
+        }
+      })();
+      return stopPromise;
     },
     get alive() {
       return isAlive();

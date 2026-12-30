@@ -35,6 +35,7 @@ test('claudeArgs returns exact stream-json flags and appends --resume when provi
     'stream-json',
     '--output-format',
     'stream-json',
+    '--include-partial-messages',
     '--verbose',
     '--permission-prompts',
     'none',
@@ -45,6 +46,7 @@ test('claudeArgs returns exact stream-json flags and appends --resume when provi
     'stream-json',
     '--output-format',
     'stream-json',
+    '--include-partial-messages',
     '--verbose',
     '--permission-prompts',
     'none',
@@ -144,7 +146,7 @@ exit 1
   assert.deepEqual(exitResult, { code: 1, stderr: 'not logged in\n' });
 });
 
-test('startClaude interrupt sends SIGINT and marks process not alive after exit', async (t) => {
+test('startClaude interrupt sends SIGINT and marks process not alive after exit', { timeout: 5000 }, async (t) => {
   const script = `#!/usr/bin/env node
 process.on('SIGINT', () => {
   process.stdout.write(JSON.stringify({ type: 'sigint' }) + '\\n');
@@ -158,6 +160,9 @@ setInterval(() => {}, 1000);
 
   const events: unknown[] = [];
   let proc!: ReturnType<typeof startClaude>;
+  t.after(async () => {
+    await proc?.stop();
+  });
   const exited = new Promise<{ code: number | null; stderr: string }>((resolve) => {
     const ready = new Promise<void>((resolveReady) => {
       proc = startClaude(cfg, account, {
@@ -182,6 +187,69 @@ setInterval(() => {}, 1000);
   assert.equal(proc.alive, false);
   assert.equal(result.code, 130);
   assert.deepEqual(events, [{ type: 'ready' }, { type: 'sigint' }]);
+});
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('startClaude stop() kills child and its descendant even when SIGINT is ignored', { timeout: 5000 }, async (t) => {
+  const script = `#!/usr/bin/env node
+const { spawn } = require('node:child_process');
+process.on('SIGINT', () => {});
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+process.stdout.write(JSON.stringify({ type: 'pids', parent: process.pid, child: child.pid }) + '\\n');
+setInterval(() => {}, 1000);
+`;
+  const { tmp, env, account, cfg, cleanup } = makeTempBin(script);
+  t.after(cleanup);
+
+  let parentPid = 0;
+  let childPid = 0;
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+
+  const proc = startClaude(cfg, account, {
+    cwd: tmp,
+    env,
+    onEvent(e) {
+      const ev = e as { type?: string; parent?: number; child?: number };
+      if (ev.type === 'pids' && ev.parent && ev.child) {
+        parentPid = ev.parent;
+        childPid = ev.child;
+        resolveReady();
+      }
+    },
+    onExit() {},
+  });
+
+  t.after(() => {
+    for (const pid of [parentPid, childPid]) {
+      if (pid && isPidAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already dead.
+        }
+      }
+    }
+  });
+
+  await ready;
+  assert.equal(isPidAlive(parentPid), true);
+  assert.equal(isPidAlive(childPid), true);
+
+  await proc.stop();
+  assert.equal(proc.alive, false);
+  assert.equal(isPidAlive(parentPid), false);
+  assert.equal(isPidAlive(childPid), false);
 });
 
 test('startClaude keeps only the last 4 KiB of stderr', async (t) => {
