@@ -47,6 +47,7 @@ test('codex native round trips tricky strings', () => {
   assert.match(text, /^model = "gpt"$/m);
   assert.match(text, /^model_reasoning_effort = "high"$/m);
   assert.equal(tomlString(text, 'developer_instructions'), r.purpose);
+  assert.equal(tomlString(text, 'description'), r.purpose);
   const plain = agentFile({ ...r, purpose: 'plain' }, 'codex').text;
   assert.match(plain, /developer_instructions = '''/);
 });
