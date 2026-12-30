@@ -6,11 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Account } from '../src/config.ts';
-import { collectUsage, readClaudeUsage, readCodexUsage, renderUsage } from '../src/usage.ts';
+import { collectUsage, readAgyUsage, readClaudeUsage, readCodexUsage, renderUsage } from '../src/usage.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
 const claude: Account = { provider: 'claude', name: 'default', dir: '/unused' };
 const codex = (dir: string): Account => ({ provider: 'codex', name: 'default', dir });
+const agy: Account = { provider: 'agy', name: 'default', dir: '/unused' };
+// Tests must never spawn the real agy.
+const noAgy = () => undefined;
 
 function claudeHome(text: string): string {
   const home = tmp();
@@ -70,7 +73,7 @@ test('Codex dir without sessions gives an empty row', () => {
 
 test('collectUsage returns one row per account, agy without windows', () => {
   const accounts: Account[] = [claude, codex(tmp()), { provider: 'agy', name: 'default', dir: tmp() }];
-  const rows = collectUsage({ accounts, warnPercent: 90, shareProjects: false }, claudeHome(cache));
+  const rows = collectUsage({ accounts, warnPercent: 90, shareProjects: false }, claudeHome(cache), undefined, noAgy);
   assert.deepEqual(rows.map((r) => r.id), ['claude/default', 'codex/default', 'agy/default']);
   assert.equal(rows[0].short?.pct, 39);
   assert.deepEqual(rows[2], { id: 'agy/default', calls: 0 });
@@ -86,7 +89,7 @@ test('agy row counts calls in the last 24 hours', () => {
     path.join(home, 'log', 'steps.jsonl'),
     [step(60, 'agy'), step(86399, 'agy'), step(86401, 'agy'), step(60, 'codex')].join('\n') + '\n',
   );
-  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home, now);
+  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home, now, noAgy);
   assert.deepEqual(rows, [{ id: 'agy/default', calls: 2 }]);
 });
 
@@ -131,7 +134,7 @@ test('renders an expired window as 0% and reset', () => {
 test('unreadable log counts zero calls', () => {
   const home = tmp();
   fs.mkdirSync(path.join(home, 'log', 'steps.jsonl'), { recursive: true });
-  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home);
+  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home, undefined, noAgy);
   assert.equal(rows[0].calls, 0);
 });
 
@@ -164,4 +167,59 @@ test('skips an unusable rate_limits line and uses an earlier valid one', () => {
 
 test('rollout without rate_limits gives an empty row', () => {
   assert.deepEqual(readCodexUsage(codex(rollout('{"type":"message"}'))), { id: 'codex/default' });
+});
+
+const agyJson = JSON.stringify({
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          buckets: [
+            { window: 'weekly', remaining_fraction: 0.6656631827354431, reset_time: '2027-01-03T10:12:45Z' },
+            { window: '5h', remaining_fraction: 0.9799333214759827, reset_time: '2026-12-30T13:52:56Z' },
+          ],
+        },
+        {
+          name: 'Claude and GPT models',
+          buckets: [
+            { window: 'weekly', remaining_fraction: 0.438247412443161, reset_time: '2027-01-04T17:12:33Z' },
+            { window: '5h', remaining_fraction: 0.28168728947639465, reset_time: '2026-12-30T11:57:59Z' },
+          ],
+        },
+      ],
+    },
+  },
+});
+
+test('agy usage json becomes one row per group', () => {
+  const now = Date.UTC(2026, 11, 30, 10, 0) / 1000;
+  const rows = collectUsage({ accounts: [agy], warnPercent: 90, shareProjects: false }, tmp(), now, () => agyJson);
+  assert.deepEqual(rows.map((r) => [r.id, r.short?.pct, r.long?.pct, r.at]), [
+    ['agy/default gemini', 2, 33, now],
+    ['agy/default claude+gpt', 72, 56, now],
+  ]);
+  assert.equal(rows[0].short?.resetsAt, Date.UTC(2026, 11, 30, 13, 52, 56) / 1000);
+});
+
+test('agy cache is reused within 60 seconds', () => {
+  const home = tmp();
+  let calls = 0;
+  const run = () => (calls++, agyJson);
+  const first = readAgyUsage(home, agy, 1000, run);
+  assert.deepEqual(readAgyUsage(home, agy, 1030, run), first);
+  assert.equal(calls, 1);
+  assert.equal(readAgyUsage(home, agy, 1060, run)[0].at, 1060);
+  assert.equal(calls, 2);
+});
+
+test('agy failure falls back to the calls row', () => {
+  assert.deepEqual(readAgyUsage(tmp(), agy, 1000, noAgy), [{ id: 'agy/default', calls: 0 }]);
+});
+
+test('unexpected json falls back', () => {
+  for (const out of ['{"command":{}}', 'not json', 'null', '{"command":{"data":{"groups":[]}}}', '{"command":{"data":{"groups":[null]}}}']) {
+    assert.deepEqual(readAgyUsage(tmp(), agy, 1000, () => out), [{ id: 'agy/default', calls: 0 }]);
+  }
 });

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountId, type Account, type Config } from './config.ts';
@@ -81,7 +82,7 @@ export function readCodexUsage(a: Account): UsageRow {
   return { id };
 }
 
-// Antigravity exposes no quota, so its row counts the calls the step log recorded.
+// Without quota data, the Antigravity row counts the calls the step log recorded.
 function agyCalls(home: string, now: number): number {
   try {
     return readSteps(home).filter((s) => s.provider === 'agy' && Date.parse(s.ts) / 1000 >= now - 86400).length;
@@ -90,12 +91,61 @@ function agyCalls(home: string, now: number): number {
   }
 }
 
-export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000)): UsageRow[] {
-  const calls = cfg.accounts.some((a) => a.provider === 'agy') ? agyCalls(home, now) : 0;
-  return cfg.accounts.map((a) => {
+export type RunAgy = (a: Account) => string | undefined;
+
+export const defaultRunAgy: RunAgy = () => {
+  const res = spawnSync('agy', ['usage', '--json'], { encoding: 'utf8', timeout: 15000 });
+  return res.error || res.status !== 0 ? undefined : res.stdout;
+};
+
+const AGY_LABELS: Record<string, string> = { 'Gemini Models': 'gemini', 'Claude and GPT models': 'claude+gpt' };
+
+function agyRows(id: string, groups: any, at: number): UsageRow[] {
+  return groups.map((g: any) => {
+    const window = (name: string) => {
+      const b = g.buckets.find((x: any) => x.window === name);
+      const pct = Math.round((1 - b?.remaining_fraction) * 100);
+      const resetsAt = Date.parse(b?.reset_time) / 1000;
+      return Number.isFinite(pct) && Number.isFinite(resetsAt) ? { pct, resetsAt } : undefined;
+    };
+    const label = AGY_LABELS[g.name] ?? g.name.toLowerCase().replace(/\s+/g, '');
+    return { id: `${id} ${label}`, short: window('5h'), long: window('weekly'), at };
+  });
+}
+
+export function readAgyUsage(home: string, a: Account, now: number, run: RunAgy = defaultRunAgy): UsageRow[] {
+  const id = accountId(a);
+  const file = path.join(home, 'usage', `agy-${a.name}.json`);
+  try {
+    const { at, groups } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const rows = Math.abs(now - at) < 60 ? agyRows(id, groups, at) : [];
+    if (rows.length) return rows;
+  } catch {
+    // No usable cache: ask agy.
+  }
+  try {
+    const groups = JSON.parse(run(a) ?? '').command.data.groups;
+    const rows = agyRows(id, groups, now);
+    if (rows.length) {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ at: now, groups }));
+      } catch {
+        // The cache is optional.
+      }
+      return rows;
+    }
+  } catch {
+    // agy missing, failed or changed its output.
+  }
+  return [{ id, calls: agyCalls(home, now) }];
+}
+
+export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000), run: RunAgy = defaultRunAgy): UsageRow[] {
+  return cfg.accounts.flatMap((a) => {
     if (a.provider === 'claude') return readClaudeUsage(home, a);
     if (a.provider === 'codex') return readCodexUsage(a);
-    return a.provider === 'agy' ? { id: accountId(a), calls } : { id: accountId(a) };
+    return a.provider === 'agy' ? readAgyUsage(home, a, now, run) : { id: accountId(a) };
   });
 }
 
