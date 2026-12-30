@@ -7,7 +7,7 @@ export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): Nod
   const env = { ...base };
   // The default dir must stay unset: Claude Code keys its Keychain login to the variable, even at the default path.
   const point = (key: string, dir: string, canonical: string) => {
-    if (dir === path.join(userHome(base), canonical)) delete env[key];
+    if (path.resolve(dir) === path.resolve(userHome(base), canonical)) delete env[key];
     else env[key] = dir;
   };
   if (a.provider === 'claude') point('CLAUDE_CONFIG_DIR', a.dir, '.claude');
@@ -20,16 +20,26 @@ export function launchEnv(cfg: Config, a: Account, base: NodeJS.ProcessEnv): Nod
   return env;
 }
 
-export function launch(cfg: Config, a: Account, args: string[]): Promise<number> {
+export async function launch(cfg: Config, a: Account, args: string[]): Promise<number> {
   // Each provider is named after its CLI.
   const cmd = a.provider;
   const env = launchEnv(cfg, a, process.env);
   return new Promise((resolve) => {
-    spawn(cmd, args, { env, stdio: 'inherit' })
+    const child = spawn(cmd, args, { env, stdio: 'inherit' });
+    // Ctrl-C and Ctrl-\ already reach the child through the process group; relay only has to outlive it.
+    const ignore = () => {};
+    const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    const handlers = { SIGINT: ignore, SIGQUIT: ignore, SIGTERM: forward, SIGHUP: forward };
+    for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+    const done = (code: number) => {
+      for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+      resolve(code);
+    };
+    child
       .on('error', (err) => {
         console.error(`relay: could not start ${cmd}: ${err.message}`);
-        resolve(1);
+        done(1);
       })
-      .on('exit', (code) => resolve(code ?? 1));
+      .on('exit', (code) => done(code ?? 1));
   });
 }

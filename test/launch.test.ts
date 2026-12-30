@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { findAccount, loadConfig, type Config } from '../src/config.ts';
 import { launch, launchEnv } from '../src/launch.ts';
 
@@ -62,4 +63,46 @@ test('launch returns 1 when the command is missing', async (t) => {
   const error = t.mock.method(console, 'error', () => {});
   assert.equal(await launch(cfg, findAccount(cfg, 'claude/personal'), []), 1);
   assert.match(String(error.mock.calls[0].arguments[0]), /^relay: could not start claude: /);
+});
+
+test('canonical check ignores a trailing slash', () => {
+  const { HOME, cfg } = setup();
+  const claude = { ...findAccount(cfg, 'claude/personal'), dir: `${HOME}/.claude/` };
+  const codex = { ...findAccount(cfg, 'codex/personal'), dir: `${HOME}/.codex/` };
+  assert.equal('CLAUDE_CONFIG_DIR' in launchEnv(cfg, claude, { CLAUDE_CONFIG_DIR: '/x', HOME }), false);
+  assert.equal('CODEX_HOME' in launchEnv(cfg, codex, { CODEX_HOME: '/x', HOME }), false);
+});
+
+test('launch rejects when the env cannot be built', async () => {
+  const { cfg } = setup();
+  const a = { ...findAccount(cfg, 'claude/devtech'), codexAccount: 'nope' };
+  await assert.rejects(launch(cfg, a, []), /Unknown codex account: nope/);
+});
+
+test('launch survives SIGINT and SIGQUIT while the child runs', async (t) => {
+  const { tmp, cfg } = setup();
+  fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n/bin/sleep 0.3\nexit 0\n', { mode: 0o755 });
+  setPath(t, tmp);
+  const before = process.listenerCount('SIGINT');
+  const done = launch(cfg, findAccount(cfg, 'claude/personal'), []);
+  await delay(50);
+  process.kill(process.pid, 'SIGINT');
+  process.kill(process.pid, 'SIGQUIT');
+  assert.equal(await done, 0);
+  assert.equal(process.listenerCount('SIGINT'), before);
+});
+
+test('launch forwards SIGTERM and SIGHUP to the child', async (t) => {
+  const { tmp, cfg } = setup();
+  const ready = path.join(tmp, 'ready');
+  const script = `#!/bin/sh\ntrap 'exit 5' TERM\ntrap 'exit 6' HUP\n: > "$1"\nwhile :; do /bin/sleep 0.05; done\n`;
+  fs.writeFileSync(path.join(tmp, 'claude'), script, { mode: 0o755 });
+  setPath(t, tmp);
+  for (const [signal, code] of [['SIGTERM', 5], ['SIGHUP', 6]] as const) {
+    fs.rmSync(ready, { force: true });
+    const done = launch(cfg, findAccount(cfg, 'claude/personal'), [ready]);
+    while (!fs.existsSync(ready)) await delay(10);
+    process.kill(process.pid, signal);
+    assert.equal(await done, code);
+  }
 });
