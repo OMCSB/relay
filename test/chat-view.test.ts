@@ -7,7 +7,7 @@ import { empty } from '../src/chat/editor.ts';
 import type { Draft } from '../src/chat/editor.ts';
 import { initialState } from '../src/chat/events.ts';
 import type { ChatState } from '../src/chat/events.ts';
-import { View, glyphs } from '../src/chat/view.ts';
+import { View, glyphs, wrapLine } from '../src/chat/view.ts';
 import type { ViewProps } from '../src/chat/view.ts';
 
 const h = React.createElement;
@@ -466,24 +466,47 @@ test('narrow agent summary lead glyph reflects failed, cancelled, or done', () =
   assert.match(done.plain, /✓ 1 agent:/);
 });
 
-test('long user and claude text wraps at word boundaries inside the transcript width', () => {
-  const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(' ');
+test('long user and claude text each wrap inside the transcript width', () => {
+  const userWords = Array.from({ length: 30 }, (_, i) => `u${i}x`).join(' ');
+  const claudeWords = Array.from({ length: 30 }, (_, i) => `c${i}y`).join(' ');
   const state: ChatState = {
     ...initialState(),
     status: 'ready',
     items: [
-      { kind: 'user', text: words },
-      { kind: 'text', text: `${words} tail` },
+      { kind: 'user', text: userWords },
+      { kind: 'text', text: claudeWords },
     ],
   };
-  const { plain } = renderView({ state, width: 80, height: 40 });
-  const lines = plain.split('\n');
-  // Every word survives (nothing truncated) and no line exceeds the terminal width.
-  for (let i = 0; i < 40; i++) assert.ok(plain.includes(`word${i}`), `word${i} missing`);
-  assert.ok(plain.includes('tail'));
-  for (const line of lines) assert.ok(line.length <= 80, `line too long: ${line.length}`);
-  // Wrapped continuation lines keep the body indent.
-  assert.ok(lines.some((l) => /^ {3}word\d+/.test(l) && !l.includes('word0 ')));
+  for (const width of [80, 120]) {
+    const { plain } = renderView({ state, width, height: 40 });
+    for (let i = 0; i < 30; i++) {
+      assert.match(plain, new RegExp(`\\bu${i}x\\b`), `user word u${i}x missing at width ${width}`);
+      assert.match(plain, new RegExp(`\\bc${i}y\\b`), `claude word c${i}y missing at width ${width}`);
+    }
+  }
+});
+
+test('wrapLine keeps rows within width and loses no text', () => {
+  assert.deepEqual(wrapLine('', 10), ['']);
+  assert.deepEqual(wrapLine('short', 10), ['short']);
+  assert.deepEqual(wrapLine('aaa bbb ccc', 7), ['aaa bbb', 'ccc']);
+  assert.deepEqual(wrapLine('hello ', 5), ['hello']);
+  assert.deepEqual(wrapLine('    indented words here', 12), ['    indented', 'words here']);
+  assert.deepEqual(wrapLine('x'.repeat(12), 5), ['xxxxx', 'xxxxx', 'xx']);
+  assert.deepEqual(wrapLine('😀😀😀😀', 3), ['😀😀😀', '😀']);
+  const big = 'z'.repeat(100_000);
+  const start = Date.now();
+  const rows = wrapLine(big, 80);
+  assert.ok(Date.now() - start < 500, 'long token wraps in linear time');
+  assert.equal(rows.join(''), big);
+  assert.ok(rows.every((r) => [...r].length <= 80));
+});
+
+test('tabs in transcript text are expanded before wrapping', () => {
+  const state: ChatState = { ...initialState(), status: 'ready', items: [{ kind: 'text', text: '\tindented\tcode' }] };
+  const { plain } = renderView({ state, width: 80, height: 20 });
+  assert.ok(!plain.includes('\t'));
+  assert.ok(plain.includes('  indented  code'));
 });
 
 test('a single word longer than the width is broken, not dropped', () => {

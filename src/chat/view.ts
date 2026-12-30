@@ -345,22 +345,38 @@ function renderToolLines(
 // shortcut: counts code points, so wide characters (CJK, emoji) may overflow and get truncated; use a display-width measure if that matters.
 export function wrapLine(line: string, width: number): string[] {
   const max = Math.max(1, width);
+  if ([...line].length <= max) return [line];
   const out: string[] = [];
-  let cur = '';
-  for (const word of line.split(/(\s+)/)) {
-    if ([...cur + word].length <= max) {
-      cur += word;
+  let cur: string[] = [];
+  const flush = () => {
+    out.push(cur.join('').trimEnd());
+    cur = [];
+  };
+  for (const token of line.split(/(\s+)/)) {
+    if (!token) continue;
+    const t = [...token];
+    if (cur.length + t.length <= max) {
+      cur.push(...t);
       continue;
     }
-    if (cur.trim()) out.push(cur.trimEnd());
-    cur = word.trimStart();
-    while ([...cur].length > max) {
-      const cps = [...cur];
-      out.push(cps.slice(0, max).join(''));
-      cur = cps.slice(max).join('');
+    // A space at a break point is dropped rather than starting the next row.
+    if (!token.trim()) {
+      if (cur.length) flush();
+      continue;
     }
+    if (cur.join('').trim()) flush();
+    // Leading indentation stays only while it leaves room for text.
+    if (cur.length >= max) cur = [];
+    let k = 0;
+    while (t.length - k > max - cur.length) {
+      const take = max - cur.length;
+      cur.push(...t.slice(k, k + take));
+      k += take;
+      flush();
+    }
+    cur.push(...t.slice(k));
   }
-  out.push(cur.trimEnd());
+  if (cur.length || !out.length) flush();
   return out;
 }
 
@@ -414,7 +430,7 @@ function buildTranscriptRows(
           item.queued ? h(Text, { dimColor: true, inverse: isSelected }, ' (queued)') : null,
         ),
       );
-      const lines = clean(item.text).split('\n').flatMap((l) => wrapLine(l, textWidth - 3));
+      const lines = clean(item.text).replace(/\t/g, '  ').split('\n').flatMap((l) => wrapLine(l, textWidth - 3));
       for (let j = 0; j < lines.length; j++) {
         rows.push(h(Text, { key: `u-${i}-${j}`, wrap: 'truncate-end' }, `   ${lines[j]}`));
       }
@@ -435,7 +451,7 @@ function buildTranscriptRows(
       } else {
         itemFirstRow.set(i, rows.length);
       }
-      const lines = clean(item.text).split('\n').flatMap((l) => wrapLine(l, textWidth - indent.length));
+      const lines = clean(item.text).replace(/\t/g, '  ').split('\n').flatMap((l) => wrapLine(l, textWidth - indent.length));
       for (let j = 0; j < lines.length; j++) {
         rows.push(
           h(
