@@ -73,6 +73,7 @@ async function roleCommand(cfg: Config, home: string, env: NodeJS.ProcessEnv, ar
     if (!role) throw new Error(`Unknown role: ${name}`);
     return role;
   };
+  const tools = (v: string) => v.split(',').map((t) => t.trim()).filter(Boolean);
   const acct = (ref: string) => accountId(findAccount(copy, ref));
   if (action === 'add') {
     const [provider, model, ...words] = rest;
@@ -87,7 +88,7 @@ async function roleCommand(cfg: Config, home: string, env: NodeJS.ProcessEnv, ar
         const v = words[++i];
         if (v === undefined) return undefined;
         if (w === '--effort') added.effort = v;
-        else if (w === '--tools') added.tools = v.split(',');
+        else if (w === '--tools') added.tools = tools(v).length ? tools(v) : undefined;
         else added.account = acct(v);
       } else if (w.startsWith('--')) return undefined;
       else purpose.push(w);
@@ -107,7 +108,10 @@ async function roleCommand(cfg: Config, home: string, env: NodeJS.ProcessEnv, ar
       r.readOnly = v === 'on';
     } else if (!v) delete r[field as 'effort' | 'tools' | 'account'];
     else if (field === 'effort') r.effort = v;
-    else if (field === 'tools') r.tools = v.split(',');
+    else if (field === 'tools') {
+      if (tools(v).length) r.tools = tools(v);
+      else delete r.tools;
+    }
     else r.account = acct(v);
   } else if (action === 'remove' && !rest.length) {
     need();

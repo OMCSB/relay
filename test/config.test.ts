@@ -68,6 +68,11 @@ test('validateRoles rejects bad roles', () => {
   bad([role({ name: 'lead', provider: 'codex', account: 'claude/default' })], /role "lead": account must be a codex account/);
   bad([role({ name: 'Bad Name' })], /role "Bad Name": name must match/);
   bad([role({ provider: 'nope' as Provider })], /role "x": unknown provider/);
+  bad([null as unknown as Role], /role "\?": name must be a string/);
+  bad([{ name: 5 } as unknown as Role], /role "\?": name must be a string/);
+  bad([role({ purpose: ' ' })], /role "x": purpose must be a non-empty string/);
+  bad([role({ purpose: 3 as unknown as string })], /role "x": purpose must be a non-empty string/);
+  bad([role({ model: '' })], /role "x": model must be a non-empty string/);
   bad([role({ fallback: ['claude/default'] })], /role "x": fallback is for the orchestrator only/);
 });
 

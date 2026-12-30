@@ -103,7 +103,11 @@ export function validateRoles(cfg: Config): void {
     return a;
   };
   for (const r of cfg.roles ?? []) {
+    if (typeof r?.name !== 'string') throw new Error('role "?": name must be a string');
     if (!/^[a-z0-9-]+$/.test(r.name)) throw new Error(`role "${r.name}": name must match /^[a-z0-9-]+$/`);
+    for (const f of ['purpose', 'model'] as const) {
+      if (typeof r[f] !== 'string' || !r[f].trim()) throw new Error(`role "${r.name}": ${f} must be a non-empty string`);
+    }
     if (names.has(r.name)) throw new Error(`role "${r.name}": duplicate name`);
     names.add(r.name);
     if (!['claude', 'codex', 'agy'].includes(r.provider)) throw new Error(`role "${r.name}": unknown provider ${r.provider}`);

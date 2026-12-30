@@ -419,6 +419,11 @@ test('role add, list, edit and remove', () => {
   assert.equal(role.effort, undefined);
   assert.equal(role.readOnly, false);
   assert.deepEqual(role.tools, ['A', 'B']);
+  assert.equal(relay('role', 'edit', 'impl', 'tools', ' A, ,B ').status, 0);
+  const trimmed = JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles[0];
+  assert.deepEqual(trimmed.tools, ['A', 'B']);
+  assert.equal(relay('role', 'edit', 'impl', 'tools', ',').status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles[0].tools, undefined);
   assert.equal(relay('role', 'add', 'impl', 'codex', 'm', 'x').stderr, 'relay: role "impl": already exists\n');
   assert.equal(relay('role', 'edit', 'impl', 'read-only', 'maybe').stderr, 'relay: read-only must be on or off\n');
   assert.equal(relay('role', 'edit', 'nope', 'model', 'x').stderr, 'relay: Unknown role: nope\n');
