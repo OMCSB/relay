@@ -153,7 +153,7 @@ test('launch builds the child env from the env it is given', async (t) => {
 test('execArgs ends options before a dash-leading prompt', () => {
   for (const provider of ['claude', 'codex', 'agy'] as const) {
     const a = execArgs({ name: 'a', purpose: 'p', provider, model: 'm', tools: [] }, '--dangerously-skip');
-    assert.deepEqual(a.slice(-2), ['--', '--dangerously-skip']);
+    assert.deepEqual(a.slice(-2), provider === 'agy' ? ['accept-edits', '--print=--dangerously-skip'] : ['--', '--dangerously-skip']);
     assert.ok(!a.includes('--allowedTools'));
   }
 });
@@ -169,7 +169,7 @@ test('execArgs builds each provider argument list', () => {
   );
   assert.deepEqual(
     execArgs({ name: 'a', purpose: 'p', provider: 'agy', model: 'm' }, 'go'),
-    ['-p', '--model', 'm', '--mode', 'accept-edits', '--', 'go'],
+    ['--model', 'm', '--mode', 'accept-edits', '--print=go'],
   );
 });
 

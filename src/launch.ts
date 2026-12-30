@@ -53,7 +53,8 @@ export function execArgs(role: Role, prompt: string): string[] {
     return ['exec', '--skip-git-repo-check', '-m', model, ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []), '-s', readOnly ? 'read-only' : 'workspace-write', '--', prompt];
   }
   if (role.provider === 'agy') {
-    return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--mode', readOnly ? 'plan' : 'accept-edits', '--', prompt];
+    // The prompt is the --print value, so a leading dash cannot be read as a flag.
+    return ['--model', model, ...(effort ? ['--effort', effort] : []), '--mode', readOnly ? 'plan' : 'accept-edits', `--print=${prompt}`];
   }
   return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), ...(tools?.length ? ['--allowedTools', tools.join(',')] : []), ...(readOnly ? ['--permission-mode', 'plan'] : []), '--', prompt];
 }
