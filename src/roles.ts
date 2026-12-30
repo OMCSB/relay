@@ -20,8 +20,10 @@ export function isNative(role: Role, tool: Provider): boolean {
 }
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ');
-const basic = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`;
-const multi = (s: string) => (s.includes("'''") ? basic(s) : `'''\n${s}\n'''`);
+// JSON string escapes are valid TOML basic escapes, except DEL.
+const basic = (s: string) => JSON.stringify(s).replace(/\x7f/g, '\\u007f');
+const multi = (s: string) => (s.includes("'''") || /[\x00-\x08\x0b-\x1f\x7f]/.test(s) ? basic(s) : `'''\n${s}\n'''`);
+const yamlText = (s: string) => (/: | #|^\s|\s$|^[-?:,[\]{}#&*!|>'"%@`]/.test(s) ? JSON.stringify(s) : s);
 
 export function agentFile(role: Role, tool: Provider): { name: string; text: string } {
   const native = isNative(role, tool);
@@ -36,7 +38,7 @@ export function agentFile(role: Role, tool: Provider): { name: string; text: str
     lines.push(`developer_instructions = ${multi(body)}`);
     return { name: `${role.name}.toml`, text: lines.join('\n') + '\n' };
   }
-  const fm = [`name: ${role.name}`, `description: ${oneLine(desc)}`];
+  const fm = [`name: ${role.name}`, `description: ${yamlText(oneLine(desc))}`];
   if (tool === 'claude') {
     if (native) {
       fm.push(`model: ${role.model}`);
@@ -50,7 +52,7 @@ export function agentFile(role: Role, tool: Provider): { name: string; text: str
 }
 
 export function isGenerated(text: string): boolean {
-  return text.includes(MARKER) || text.split('\n', 1)[0] === '# relay:generated';
+  return text.split('\n', 1)[0] === '# relay:generated' || /^---\n[\s\S]*?\n---\n<!-- relay:generated -->(\n|$)/.test(text);
 }
 
 export function renderRouting(cfg: Config): string | undefined {

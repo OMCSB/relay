@@ -21,7 +21,7 @@ function tomlString(text: string, key: string): string {
   const m = text.match(new RegExp(`^${key} = (?:'''\\n?([\\s\\S]*?)'''|"((?:[^"\\\\]|\\\\.)*)")$`, 'm'));
   assert.ok(m, `no ${key}`);
   if (m[1] !== undefined) return m[1].replace(/\n$/, '');
-  return m[2].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c));
+  return m[2].replace(/\\(u[0-9a-f]{4}|.)/g, (_, c) => (c.length > 1 ? String.fromCharCode(parseInt(c.slice(1), 16)) : ({ n: '\n', r: '\r', t: '\t' } as Record<string, string>)[c] ?? c));
 }
 
 test('claude native', () => {
@@ -48,6 +48,10 @@ test('codex native round trips tricky strings', () => {
   assert.match(text, /^model_reasoning_effort = "high"$/m);
   assert.equal(tomlString(text, 'developer_instructions'), r.purpose);
   assert.equal(tomlString(text, 'description'), r.purpose);
+  const ctl: Role = { ...r, purpose: 'a\rb\tc\u007fd\nq' };
+  const t2 = agentFile(ctl, 'codex').text;
+  assert.equal(tomlString(t2, 'developer_instructions'), ctl.purpose);
+  assert.equal(tomlString(t2, 'description'), ctl.purpose);
   const plain = agentFile({ ...r, purpose: 'plain' }, 'codex').text;
   assert.match(plain, /developer_instructions = '''/);
 });
@@ -77,6 +81,18 @@ test('isGenerated', () => {
   assert.ok(isGenerated(agentFile(small, 'claude').text));
   assert.ok(isGenerated(agentFile(small, 'codex').text));
   assert.ok(!isGenerated('---\nname: hand\n---\nmine\n'));
+});
+
+test('claude yaml description is quoted only when needed', () => {
+  const d = (purpose: string) => agentFile({ ...small, purpose }, 'claude').text.split('\n')[2];
+  assert.equal(d('Review a: b #c'), `description: ${JSON.stringify('Review a: b #c')}`);
+  assert.equal(d('- dash'), 'description: "- dash"');
+  assert.equal(d('plain text'), 'description: plain text');
+});
+
+test('a hand-written file quoting the marker is not generated', () => {
+  assert.ok(!isGenerated('---\nname: hand\n---\nmine\n<!-- relay:generated -->\n'));
+  assert.ok(!isGenerated('# note\n# relay:generated\n'));
 });
 
 const lead: Role = { name: 'lead', purpose: 'planning', provider: 'claude', model: 'opus', effort: 'medium', account: 'claude/default', fallback: ['claude/devtech', 'agy/default'], orchestrator: true };
