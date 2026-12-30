@@ -16,36 +16,50 @@ export function handoverPath(home: string, session: string): string {
   return path.join(home, 'handovers', `${session}.md`);
 }
 
-// Transcripts run to megabytes, so only the tail is read.
-function tailLines(file: string): string[] {
+const CHUNK = 256 * 1024;
+const MAX_TAIL = 8 * 1024 * 1024;
+
+// Metadata lines pile up after the last turn and transcripts run to megabytes, so read backwards in chunks.
+function lastTurn(file: string): any {
   try {
     const fd = fs.openSync(file, 'r');
     try {
       const { size } = fs.fstatSync(fd);
-      const buf = Buffer.alloc(Math.min(size, 64 * 1024));
-      const read = fs.readSync(fd, buf, 0, buf.length, size - buf.length);
-      return buf.toString('utf8', 0, read).trimEnd().split('\n');
+      const stop = Math.max(0, size - MAX_TAIL);
+      let rest = Buffer.alloc(0); // start of a line cut by the chunk boundary
+      for (let end = size; end > stop; ) {
+        const start = Math.max(stop, end - CHUNK);
+        const chunk = Buffer.alloc(end - start);
+        fs.readSync(fd, chunk, 0, chunk.length, start);
+        const buf = Buffer.concat([chunk, rest]);
+        const cut = start === 0 ? 0 : buf.indexOf(10) + 1 || buf.length;
+        rest = buf.subarray(0, cut);
+        const lines = buf.toString('utf8', cut).split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try {
+            const entry = JSON.parse(lines[i]);
+            if (entry?.type === 'assistant' || entry?.type === 'user') return entry;
+          } catch {
+            // partially written line
+          }
+        }
+        end = start;
+      }
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return [];
+    // Missing or unreadable transcript.
   }
+  return undefined;
 }
 
 function limitMessage(transcript: string): string | undefined {
-  const lines = tailLines(transcript).slice(-20);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const { isApiErrorMessage, apiError, message } = JSON.parse(lines[i]);
-      if (isApiErrorMessage === true && apiError === 'usage_limit_reached') {
-        return message.content.find((c: any) => c.type === 'text').text;
-      }
-    } catch {
-      // partial or unexpected line
-    }
-  }
-  return undefined;
+  const turn = lastTurn(transcript);
+  if (turn?.isApiErrorMessage !== true || turn.apiError !== 'usage_limit_reached') return undefined;
+  const content = turn.message?.content;
+  const block = Array.isArray(content) ? content.find((c) => c?.type === 'text') : undefined;
+  return block?.text || 'usage limit';
 }
 
 export function takeoverDue(

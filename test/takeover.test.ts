@@ -49,17 +49,35 @@ test('a limit step for the session is due', () => {
   assert.equal(takeoverDue(home, [s, { ...limit, session: 's2' }], s, undefined, now), undefined);
 });
 
-test('a limit message near the end of the transcript is due', () => {
+const meta = JSON.stringify({ type: 'system', content: 'x'.repeat(100) });
+const assistantLine = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } });
+
+test('limit error followed by 300 metadata lines is due', () => {
   const home = tmp();
-  // Larger than the tail that is read, so the first line read is cut off.
-  const s = session(home, [...Array(100).fill('x'.repeat(2000)), limitLine, ...Array(18).fill(userLine), '{"partial']);
+  const big = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(300 * 1024) });
+  const s = session(home, [userLine, limitLine, ...Array(150).fill(meta), big, ...Array(150).fill(meta), '{"partial']);
   assert.deepEqual(takeoverDue(home, [s], s, undefined, now), { reason: 'limit', detail: text });
 });
 
-test('a limit message before the final 20 lines is not due', () => {
+test('limit error followed by a later user turn is not due', () => {
   const home = tmp();
-  const s = session(home, [limitLine, ...Array(20).fill(userLine)]);
+  const s = session(home, [limitLine, userLine, meta]);
   assert.equal(takeoverDue(home, [s], s, undefined, now), undefined);
+});
+
+test('limit error followed by a later assistant turn is not due', () => {
+  const home = tmp();
+  const s = session(home, [limitLine, assistantLine, meta]);
+  assert.equal(takeoverDue(home, [s], s, undefined, now), undefined);
+});
+
+test('a limit line without a text block is still due', () => {
+  const home = tmp();
+  for (const content of [undefined, 'limit', []]) {
+    const line = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, apiError: 'usage_limit_reached', message: { content } });
+    const s = session(home, [line]);
+    assert.deepEqual(takeoverDue(home, [s], s, undefined, now), { reason: 'limit', detail: 'usage limit' });
+  }
 });
 
 test('a missing transcript does not throw', () => {
@@ -79,6 +97,7 @@ test('fresh usage at 98% or more is due; stale or reset usage is not', () => {
   assert.equal(due({ id: 'claude:a', short: window, at: now - 700 }), undefined);
   assert.equal(due({ id: 'claude:a', short: window }), undefined);
   assert.equal(due({ id: 'claude:a', short: { pct: 100, resetsAt: now }, at: now }), undefined);
+  assert.equal(due({ id: 'claude:a', long: { pct: 100, resetsAt: now - 1 }, at: now }), undefined);
 });
 
 test('findSession picks the newest session of the account since the start', () => {
