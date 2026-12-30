@@ -28,6 +28,7 @@ function defaultConfig(env: NodeJS.ProcessEnv): Config {
       { provider: 'claude', name: 'personal', dir: dir('.claude') },
       { provider: 'claude', name: 'devtech', dir: dir('.claude-devtech') },
       { provider: 'codex', name: 'personal', dir: dir('.codex') },
+      { provider: 'agy', name: 'personal', dir: dir('.gemini') },
     ],
     warnPercent: 90,
     shareProjects: false,

@@ -19,6 +19,7 @@ test('loadConfig seeds defaults when relay.json is missing', () => {
     { provider: 'claude', name: 'personal', dir: `${user}/.claude` },
     { provider: 'claude', name: 'devtech', dir: `${user}/.claude-devtech` },
     { provider: 'codex', name: 'personal', dir: `${user}/.codex` },
+    { provider: 'agy', name: 'personal', dir: `${user}/.gemini` },
   ]);
   assert.equal(cfg.warnPercent, 90);
   assert.equal(cfg.shareProjects, false);
