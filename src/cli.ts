@@ -3,8 +3,19 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { addAccount } from './accounts.ts';
 import { pickOption, ttyAsk } from './ask.ts';
-import { accountId, findAccount, loadConfig, type Account, type Config } from './config.ts';
-import { launch } from './launch.ts';
+import {
+  accountId,
+  findAccount,
+  loadConfig,
+  orchestrator,
+  roleAccount,
+  saveConfig,
+  validateRoles,
+  type Account,
+  type Config,
+  type Role,
+} from './config.ts';
+import { execArgs, launch } from './launch.ts';
 import { forkParent, pickSession, readSteps, renderLog, transcriptTokens } from './log.ts';
 import { relayHome } from './paths.ts';
 import { syncAll, type SyncReport } from './sync.ts';
@@ -28,11 +39,101 @@ const USAGE = `Usage:
   relay account list
   relay account add <claude|codex|agy> <name>
   relay sync
+  relay role list
+  relay role add <name> <claude|codex|agy> <model> <purpose...> [--effort e] [--tools A,B] [--read-only] [--account id]
+  relay role edit <name> <purpose|model|effort|tools|account|read-only> <value...>
+  relay role remove <name>
+  relay role assign <name> <account> [fallback...]
+  relay exec <role>
   relay usage [--watch]
   relay log [--session <id>] [--all]`;
 
 function printReport(report: SyncReport): void {
-  for (const { target, result } of report) console.log(`${target}: ${result}`);
+  for (const { target, result, note } of report) console.log(`${target}: ${result}${note ? ` (${note})` : ''}`);
+}
+
+function roleLine(r: Role): string {
+  const lead = [r.orchestrator && 'orchestrator', r.fallback?.length && `fallback ${r.fallback.join(',')}`].filter(Boolean).join(', ');
+  return `${r.name}  ${r.provider} ${r.model}${r.effort ? ` effort ${r.effort}` : ''}${r.readOnly ? ' read-only' : ''}${r.account ? ` on ${r.account}` : ''}${lead ? `  ${lead}` : ''}  ${r.purpose}`;
+}
+
+// Returns undefined for a usage error. Mutations validate a copy, save, then sync.
+async function roleCommand(cfg: Config, home: string, env: NodeJS.ProcessEnv, args: string[]): Promise<number | undefined> {
+  const [action, name, ...rest] = args;
+  if (action === 'list' && !name) {
+    if (!cfg.roles?.length) console.log('No roles yet. Add one with: relay role add <name> <provider> <model> <purpose>');
+    for (const r of cfg.roles ?? []) console.log(roleLine(r));
+    return 0;
+  }
+  if (!name) return undefined;
+  const copy: Config = structuredClone(cfg);
+  const roles = (copy.roles ??= []);
+  const role = roles.find((r) => r.name === name);
+  const need = () => {
+    if (!role) throw new Error(`Unknown role: ${name}`);
+    return role;
+  };
+  const tools = (v: string) => v.split(',').map((t) => t.trim()).filter(Boolean);
+  const acct = (ref: string) => accountId(findAccount(copy, ref));
+  if (action === 'add') {
+    const [provider, model, ...words] = rest;
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'agy') return undefined;
+    if (!model) return undefined;
+    const added: Role = { name, purpose: '', provider, model };
+    const purpose: string[] = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (w === '--read-only') added.readOnly = true;
+      else if (w === '--effort' || w === '--tools' || w === '--account') {
+        const v = words[++i];
+        if (v === undefined) return undefined;
+        if (w === '--effort') added.effort = v;
+        else if (w === '--tools') added.tools = tools(v).length ? tools(v) : undefined;
+        else added.account = acct(v);
+      } else if (w.startsWith('--')) return undefined;
+      else purpose.push(w);
+    }
+    if (!purpose.length) return undefined;
+    if (role) throw new Error(`role "${name}": already exists`);
+    added.purpose = purpose.join(' ');
+    roles.push(added);
+  } else if (action === 'edit') {
+    const [field, ...value] = rest;
+    if (!['purpose', 'model', 'effort', 'tools', 'account', 'read-only'].includes(field) || !value.length) return undefined;
+    const r = need();
+    const v = value.join(' ');
+    if (field === 'purpose' || field === 'model') r[field] = v;
+    else if (field === 'read-only') {
+      if (v !== 'on' && v !== 'off') throw new Error('read-only must be on or off');
+      r.readOnly = v === 'on';
+    } else if (!v) delete r[field as 'effort' | 'tools' | 'account'];
+    else if (field === 'effort') r.effort = v;
+    else if (field === 'tools') {
+      if (tools(v).length) r.tools = tools(v);
+      else delete r.tools;
+    }
+    else r.account = acct(v);
+  } else if (action === 'remove' && !rest.length) {
+    need();
+    copy.roles = roles.filter((r) => r !== role);
+  } else if (action === 'assign' && rest.length) {
+    const r = need();
+    const [account, ...fallback] = rest;
+    const prev = orchestrator(copy);
+    if (prev && prev !== r) {
+      delete prev.orchestrator;
+      delete prev.account;
+      delete prev.fallback;
+    }
+    r.orchestrator = true;
+    r.account = acct(account);
+    if (fallback.length) r.fallback = fallback.map(acct);
+    else delete r.fallback;
+  } else return undefined;
+  validateRoles(copy);
+  saveConfig(home, copy);
+  printReport(await syncAll(copy, home, ttyAsk(), env));
+  return 0;
 }
 
 function requireAccounts(cfg: Config): boolean {
@@ -158,12 +259,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
       const head = split < 0 ? rest : rest.slice(0, split);
       if (head.length <= 1) {
         if (!requireAccounts(cfg)) return 1;
-        if (!head.length && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
+        const ref = head[0] ?? orchestrator(cfg)?.account ?? 'claude/default';
+        if (!head.length && ref === 'claude/default' && !cfg.accounts.some((a) => accountId(a) === 'claude/default')) {
           console.error('No claude/default account. Add it with: relay account add claude default');
           return 1;
         }
         const args = split < 0 ? [] : rest.slice(split + 1);
-        const account = runAccount(cfg, head[0] ?? 'claude/default');
+        const account = runAccount(cfg, ref);
         // Extra args mean a scripted call: no menu after it.
         if (account.provider === 'claude' && !args.length) return await runWithTakeover(cfg, home, account, env, deps);
         return await launch(cfg, account, args, env);
@@ -183,6 +285,16 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
         console.log(`Next: ${loginCommand}`);
         return 0;
       }
+    } else if (command === 'role') {
+      const code = await roleCommand(cfg, home, env, rest);
+      if (code !== undefined) return code;
+    } else if (command === 'exec' && rest.length === 1) {
+      const role = (cfg.roles ?? []).find((r) => r.name === rest[0]);
+      if (!role) throw new Error(`Unknown role: ${rest[0]}`);
+      const prompt = fs.readFileSync(0, 'utf8');
+      if (!prompt.trim()) throw new Error('empty task');
+      // The child must not inherit stdin: relay already consumed it.
+      return await launch(cfg, roleAccount(cfg, role), execArgs(role, prompt), env, 'ignore');
     } else if (command === 'sync' && !rest.length) {
       if (!requireAccounts(cfg)) return 1;
       printReport(await syncAll(cfg, home, ttyAsk(), env));

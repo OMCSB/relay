@@ -310,6 +310,28 @@ test('a diverged copy is never resumed', async (t) => {
   assert.equal(fs.readFileSync(devtechCopy, 'utf8'), 'their own work\n');
 });
 
+test('run with no account launches the orchestrator account with the takeover loop', async (t) => {
+  const { run, calls, seed, RELAY_HOME, HOME } = takeoverSetup(t);
+  const roles = [{ name: 'o', purpose: 'p', provider: 'claude', model: 'm', orchestrator: true, account: 'claude/devtech' }];
+  const file = path.join(RELAY_HOME, 'relay.json');
+  seed('claude/default', 'claude/devtech');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), roles }));
+  assert.equal(await run([]), 3);
+  assert.deepEqual(calls().map((c) => c.dir), [path.join(HOME, '.claude-devtech')]);
+});
+
+test('a codex orchestrator account launches codex without the takeover loop', async (t) => {
+  const { run, calls, seed, RELAY_HOME, prompts, out } = takeoverSetup(t, 'limit');
+  const roles = [{ name: 'o', purpose: 'p', provider: 'codex', model: 'm', orchestrator: true, account: 'codex/default' }];
+  const file = path.join(RELAY_HOME, 'relay.json');
+  seed('claude/default', 'codex/default');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), roles }));
+  assert.equal(await run([]), 5);
+  assert.deepEqual(calls().map((c) => c.cmd), ['codex']);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(out, []);
+});
+
 test('extra args skip the takeover check', async (t) => {
   const { run, calls, prompts, out } = takeoverSetup(t, 'limit');
   assert.equal(await run([], ['run', 'default', '--', '-p', 'hi']), 3);
@@ -363,4 +385,98 @@ test('log follows a fork back to its parent sessions', () => {
   const cycle = relay('log').stdout;
   assert.equal(cycle.match(/Read/g)?.length, 1);
   assert.match(cycle, /Bash/);
+});
+
+test('exec runs a role and reports its failures', () => {
+  const { tmp, RELAY_HOME, HOME, write } = setup();
+  const accounts = [{ provider: 'codex', name: 'default', dir: path.join(HOME, '.codex') }];
+  const roles = [{ name: 'impl', purpose: 'p', provider: 'codex', model: 'm' }];
+  write(path.join(RELAY_HOME, 'relay.json'), JSON.stringify({ accounts, roles, warnPercent: 90, shareProjects: false }));
+  const run = (args: string[], input: string) =>
+    spawnSync(process.execPath, [cli, ...args], { env: { HOME, RELAY_HOME, PATH: tmp }, encoding: 'utf8', input });
+  assert.equal(run(['exec', 'nope'], 'x').stderr, 'relay: Unknown role: nope\n');
+  assert.equal(run(['exec', 'nope'], 'x').status, 1);
+  const empty = run(['exec', 'impl'], '  \n');
+  assert.equal(empty.status, 1);
+  assert.equal(empty.stderr, 'relay: empty task\n');
+  for (const args of [['exec'], ['exec', 'a', 'b']]) assert.equal(run(args, 'x').status, 2);
+  write(path.join(tmp, 'codex'), '#!/bin/sh\nexit 3\n', 0o755);
+  assert.equal(run(['exec', 'impl'], 'do it').status, 3);
+});
+
+test('role add, list, edit and remove', () => {
+  const { RELAY_HOME, HOME, relay, seed } = setup();
+  seed('claude/default', 'codex/default');
+  fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true });
+  assert.match(relay('role', 'list').stdout, /No roles yet\. Add one with: relay role add/);
+  const add = relay('role', 'add', 'impl', 'codex', 'm1', 'Write', '--effort', 'high', 'the', '--read-only', 'code');
+  assert.equal(add.status, 0, add.stderr);
+  assert.equal(relay('role', 'list').stdout, 'impl  codex m1 effort high read-only  Write the code\n');
+  assert.equal(relay('role', 'edit', 'impl', 'effort', '').status, 0);
+  assert.equal(relay('role', 'edit', 'impl', 'read-only', 'off').status, 0);
+  assert.equal(relay('role', 'edit', 'impl', 'tools', 'A,B').status, 0);
+  const role = JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles[0];
+  assert.equal(role.effort, undefined);
+  assert.equal(role.readOnly, false);
+  assert.deepEqual(role.tools, ['A', 'B']);
+  assert.equal(relay('role', 'edit', 'impl', 'tools', ' A, ,B ').status, 0);
+  const trimmed = JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles[0];
+  assert.deepEqual(trimmed.tools, ['A', 'B']);
+  assert.equal(relay('role', 'edit', 'impl', 'tools', ',').status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles[0].tools, undefined);
+  assert.equal(relay('role', 'add', 'impl', 'codex', 'm', 'x').stderr, 'relay: role "impl": already exists\n');
+  assert.equal(relay('role', 'edit', 'impl', 'read-only', 'maybe').stderr, 'relay: read-only must be on or off\n');
+  assert.equal(relay('role', 'edit', 'nope', 'model', 'x').stderr, 'relay: Unknown role: nope\n');
+  assert.equal(relay('role', 'edit', 'impl', 'bogus', 'x').status, 2);
+  assert.equal(relay('role', 'add', 'z', 'gpt', 'm', 'x').status, 2);
+  assert.equal(relay('role', 'add', 'z', 'codex', 'm').status, 2);
+  assert.equal(relay('role', 'add', 'z', 'codex', 'm', 'x', '--bogus').status, 2);
+  assert.equal(relay('role', 'add', 'z', 'codex', 'm', 'x', '--effort').status, 2);
+  assert.equal(relay('role', 'remove', 'impl').status, 0);
+  assert.match(relay('role', 'list').stdout, /No roles yet/);
+  assert.equal(relay('role', 'remove', 'impl').stderr, 'relay: Unknown role: impl\n');
+});
+
+test('role assign moves the orchestrator and syncs', () => {
+  const { RELAY_HOME, HOME, relay, seed } = setup();
+  seed('claude/default', 'codex/default');
+  fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
+  fs.mkdirSync(path.join(RELAY_HOME, 'global'), { recursive: true });
+  fs.writeFileSync(path.join(RELAY_HOME, 'global', 'AGENTS.md'), '# Mine\n');
+  relay('role', 'add', 'a', 'claude', 'opus', 'Plan');
+  relay('role', 'add', 'b', 'codex', 'gpt', 'Build');
+  assert.equal(relay('role', 'assign', 'a', 'claude/default').status, 0);
+  const moved = relay('role', 'assign', 'b', 'codex/default');
+  assert.equal(moved.status, 0, moved.stderr);
+  const roles = JSON.parse(fs.readFileSync(path.join(RELAY_HOME, 'relay.json'), 'utf8')).roles;
+  assert.deepEqual(roles[0], { name: 'a', purpose: 'Plan', provider: 'claude', model: 'opus' });
+  assert.equal(roles[1].orchestrator, true);
+  assert.equal(roles[1].account, 'codex/default');
+  assert.match(fs.readFileSync(path.join(RELAY_HOME, 'global', 'AGENTS.md'), 'utf8'), /Orchestrator: b \(/);
+  assert.ok(fs.existsSync(path.join(HOME, '.codex', 'agents', 'a.toml')));
+  assert.match(relay('role', 'list').stdout, /b {2}codex gpt on codex\/default {2}orchestrator {2}Build/);
+});
+
+test('invalid role assign leaves relay.json untouched', () => {
+  const { RELAY_HOME, HOME, relay, seed } = setup();
+  seed('claude/default', 'codex/default');
+  fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true });
+  relay('role', 'add', 'a', 'claude', 'opus', 'Plan');
+  const file = path.join(RELAY_HOME, 'relay.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const out = relay('role', 'assign', 'a', 'codex/default');
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /^relay: role "a": /);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('unknown role subcommand prints usage', () => {
+  const { relay, seed } = setup();
+  seed('claude/default');
+  for (const args of [['role'], ['role', 'bogus'], ['role', 'remove'], ['role', 'assign', 'a']]) {
+    const out = relay(...args);
+    assert.equal(out.status, 2, args.join(' '));
+    assert.match(out.stderr, /relay role list/);
+  }
 });

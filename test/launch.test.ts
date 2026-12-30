@@ -1,11 +1,12 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { findAccount, type Config } from '../src/config.ts';
-import { launch, launchEnv } from '../src/launch.ts';
+import { execArgs, launch, launchEnv } from '../src/launch.ts';
 
 function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
@@ -147,4 +148,41 @@ test('launch builds the child env from the env it is given', async (t) => {
   fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$MARK" = given ] && exit 7\nexit 0\n', { mode: 0o755 });
   setPath(t, tmp);
   assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), [], { HOME, PATH: tmp, MARK: 'given' }), 7);
+});
+
+test('execArgs ends options before a dash-leading prompt', () => {
+  for (const provider of ['claude', 'codex', 'agy'] as const) {
+    const a = execArgs({ name: 'a', purpose: 'p', provider, model: 'm', tools: [] }, '--dangerously-skip');
+    assert.deepEqual(a.slice(-2), provider === 'agy' ? ['accept-edits', '--print=--dangerously-skip'] : ['--', '--dangerously-skip']);
+    assert.ok(!a.includes('--allowedTools'));
+  }
+});
+
+test('execArgs builds each provider argument list', () => {
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'claude', model: 'm', effort: 'high', tools: ['Read', 'Grep'], readOnly: true }, 'go'),
+    ['-p', '--model', 'm', '--effort', 'high', '--allowedTools', 'Read,Grep', '--permission-mode', 'plan', '--', 'go'],
+  );
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'codex', model: 'm', effort: 'low', readOnly: true }, 'go'),
+    ['exec', '--skip-git-repo-check', '-m', 'm', '-c', 'model_reasoning_effort=low', '-s', 'read-only', '--', 'go'],
+  );
+  assert.deepEqual(
+    execArgs({ name: 'a', purpose: 'p', provider: 'agy', model: 'm' }, 'go'),
+    ['--model', 'm', '--mode', 'accept-edits', '--print=go'],
+  );
+});
+
+test('launch can ignore stdin', () => {
+  const { tmp, cfg } = setup();
+  // The stub exits 5 if it can read a line from stdin; the parent feeds one via a pipe.
+  fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\nif IFS= read -r _; then exit 5; fi\nexit 0\n', { mode: 0o755 });
+  const run = (mode: string) => {
+    const code = `import { launch } from ${JSON.stringify(path.resolve('src/launch.ts'))};\nprocess.exit(await launch(${JSON.stringify(cfg)}, ${JSON.stringify(cfg.accounts[0])}, [], process.env, ${JSON.stringify(mode)}));`;
+    return spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, PATH: `${tmp}:${process.env.PATH}` }, input: 'data\n', encoding: 'utf8' });
+  };
+  assert.equal(run('inherit').status, 5);
+  const ignored = run('ignore');
+  assert.equal(ignored.status, 0, ignored.stderr);
+  assert.equal(ignored.stderr, '');
 });
