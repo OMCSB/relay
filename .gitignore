@@ -1,2 +1,4 @@
 # Superpowers design docs and plans stay local
 **/superpowers/
+node_modules/
+dist/
