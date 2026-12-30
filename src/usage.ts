@@ -104,7 +104,8 @@ function agyRows(id: string, groups: any, at: number): UsageRow[] {
   return groups.map((g: any) => {
     const window = (name: string) => {
       const b = g.buckets.find((x: any) => x.window === name);
-      const pct = Math.round((1 - b?.remaining_fraction) * 100);
+      // null would coerce to 0, which reads as fully used.
+      const pct = Number.isFinite(b?.remaining_fraction) ? Math.round((1 - b.remaining_fraction) * 100) : NaN;
       const resetsAt = Date.parse(b?.reset_time) / 1000;
       return Number.isFinite(pct) && Number.isFinite(resetsAt) ? { pct, resetsAt } : undefined;
     };

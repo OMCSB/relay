@@ -40,7 +40,7 @@ function lastTurn(file: string): any {
         for (let i = lines.length - 1; i >= 0; i--) {
           try {
             const entry = JSON.parse(lines[i]);
-            if (entry?.type === 'assistant' || entry?.type === 'user') return entry;
+            if (!entry?.isMeta && (entry?.type === 'assistant' || entry?.type === 'user')) return entry;
           } catch {
             // partially written line
           }
@@ -56,9 +56,12 @@ function lastTurn(file: string): any {
   return undefined;
 }
 
+// After a launch only a readable timestamp proves a limit is new.
+const stale = (ts: string, sinceMs: number) => sinceMs > 0 && !(Date.parse(ts) >= sinceMs);
+
 function limitMessage(transcript: string, sinceMs: number): string | undefined {
   const turn = lastTurn(transcript);
-  if (Date.parse(turn?.timestamp) < sinceMs) return undefined;
+  if (stale(turn?.timestamp, sinceMs)) return undefined;
   if (turn?.isApiErrorMessage !== true || turn.apiError !== 'usage_limit_reached') return undefined;
   const content = turn.message?.content;
   const block = Array.isArray(content) ? content.find((c) => c?.type === 'text') : undefined;
@@ -76,7 +79,7 @@ export function takeoverDue(
 ): Due | undefined {
   const id = session.session;
   if (id && fs.existsSync(handoverPath(home, id))) return { reason: 'handover', detail: 'handover note written' };
-  const limit = id && steps.findLast((s) => s.event === 'limit' && s.session === id && !(Date.parse(s.ts) < sinceMs));
+  const limit = id && steps.findLast((s) => s.event === 'limit' && s.session === id && !stale(s.ts, sinceMs));
   if (limit) return { reason: 'limit', detail: limit.error ?? 'usage limit' };
   const message = session.transcript && limitMessage(session.transcript, sinceMs);
   if (message) return { reason: 'limit', detail: message };
@@ -148,18 +151,23 @@ const COPY_STATUSES = ['copied', 'same', 'updated', 'diverged'] as const;
 export type CopyStatus = (typeof COPY_STATUSES)[number];
 
 // Transcripts are append-only, so a target that is a prefix of the source is merely stale.
-function copyFile(source: string, target: string): CopyStatus {
+function compare(source: string, target: string): CopyStatus {
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (!current) {
-    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
-    return 'copied';
-  }
+  if (!current) return 'copied';
   if (!current.isFile()) return 'diverged';
   const next = fs.readFileSync(source);
   const old = fs.readFileSync(target);
   if (next.equals(old)) return 'same';
-  if (!next.subarray(0, old.length).equals(old)) return 'diverged';
+  return next.subarray(0, old.length).equals(old) ? 'updated' : 'diverged';
+}
+
+function copyFile(source: string, target: string): CopyStatus {
+  const status = compare(source, target);
+  if (status === 'copied') {
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+  }
+  if (status !== 'updated') return status;
   const backup = `${target}.relay-bak-${stamp(new Date())}`;
   // rename would silently clobber an earlier backup made in the same second.
   if (fs.lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`Backup already exists: ${backup}`);
@@ -188,15 +196,18 @@ export function copySession(transcript: string, fromDir: string, toDir: string):
   }
   // Transcript last, so an interrupted copy does not leave a session without its subagents.
   const dir = transcript.replace(/\.jsonl$/, '');
-  const statuses: CopyStatus[] = [];
+  const pairs: [source: string, target: string][] = [];
   if (fs.existsSync(dir)) {
     for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const source = path.join(entry.parentPath, entry.name);
-      statuses.push(copyFile(source, path.join(target.replace(/\.jsonl$/, ''), path.relative(dir, source))));
+      pairs.push([source, path.join(target.replace(/\.jsonl$/, ''), path.relative(dir, source))]);
     }
   }
-  statuses.push(copyFile(transcript, target));
+  pairs.push([transcript, target]);
+  // Check everything before writing anything: one diverged file means nothing moves.
+  if (pairs.some((pair) => compare(...pair) === 'diverged')) return { path: target, status: 'diverged' };
+  const statuses = pairs.map((pair) => copyFile(...pair));
   const worst = Math.max(...statuses.map((s) => COPY_STATUSES.indexOf(s)));
   return { path: target, status: COPY_STATUSES[worst] };
 }

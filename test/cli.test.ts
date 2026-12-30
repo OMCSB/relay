@@ -176,8 +176,8 @@ const step = (event, extra) => fs.appendFileSync(steps, JSON.stringify({ ts: new
 fs.mkdirSync(path.dirname(steps), { recursive: true });
 fs.mkdirSync(path.dirname(transcript), { recursive: true });
 step('session', { transcript, cwd: tmp });
-if (!resumed && fs.existsSync(path.join(tmp, 'limit'))) {
-  fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), isApiErrorMessage: true, apiError: 'usage_limit_reached', message: { content: [{ type: 'text', text: 'limit hit' }] } }) + '\\n');
+if (fs.existsSync(path.join(tmp, 'limit')) && (!resumed || fs.existsSync(path.join(tmp, 'again')))) {
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), isApiErrorMessage: true, apiError: 'usage_limit_reached', message: { content: [{ type: 'text', text: 'limit hit' }] } }) + '\\n');
   step('limit', { error: 'limit hit' });
   if (fs.existsSync(path.join(tmp, 'note'))) {
     fs.mkdirSync(path.join(RELAY_HOME, 'handovers'), { recursive: true });
@@ -245,6 +245,32 @@ test('resume copies the conversation and continues it on the other account', asy
   out.length = 0;
   assert.equal(await run([], ['log', '--all']), 0);
   assert.match(out.join('\n'), / {2}takeover claude\/default -> claude\/devtech \(handover\)$/m);
+});
+
+test('a resumed session that hits a limit offers the menu again', async (t) => {
+  const { run, calls, prompts, HOME } = takeoverSetup(t, 'limit', 'again');
+  assert.equal(await run(['Claude devtech', 'GPT via Codex']), 5);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /^Claude \(devtech\) limit hit\./);
+  const [first, resumed, codex, ...rest] = calls();
+  assert.deepEqual(first, { cmd: 'claude', argv: [], dir: null });
+  assert.deepEqual(resumed, {
+    cmd: 'claude',
+    argv: ['--resume', 's1', '--allow-account-switch'],
+    dir: path.join(HOME, '.claude-devtech'),
+  });
+  assert.equal(codex.cmd, 'codex');
+  assert.match(codex.argv[0], /^Continue the task described in this handover note\./);
+  assert.deepEqual(rest, []);
+});
+
+test('without a terminal no menu is shown and nothing extra is printed', async (t) => {
+  const { HOME, RELAY_HOME, tmp, out } = takeoverSetup(t, 'limit');
+  const { isTTY } = process.stdin;
+  t.after(() => { process.stdin.isTTY = isTTY; });
+  process.stdin.isTTY = false;
+  assert.equal(await main([], { HOME, RELAY_HOME, PATH: tmp }), 3);
+  assert.deepEqual(out, []);
 });
 
 test('picking codex or antigravity starts it with the handover prompt', async (t) => {

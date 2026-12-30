@@ -128,3 +128,16 @@ test('renderLog shows - for a tool step without a tool name', () => {
 test('renderLog shows --:--:-- for an unparseable time', () => {
   assert.match(renderLog([{ ts: 'junk', event: 'session' }], undefined), /^--:--:--  /);
 });
+
+test('renderLog fills gaps in takeover steps and shows the limit error', () => {
+  const ts = '2026-12-30T08:40:00.000Z';
+  const out = renderLog(
+    [{ ts, event: 'takeover' }, { ts, event: 'limit', error: 'rate_limit' }, { ts, event: 'limit' }],
+    undefined,
+  );
+  assert.deepEqual(out.split('\n').map((line) => line.split('  main  ')[1]), [
+    'takeover - -> - (-)',
+    'limit rate_limit',
+    'limit',
+  ]);
+});

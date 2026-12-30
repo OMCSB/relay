@@ -231,3 +231,15 @@ test('agy failure is cached for 60 seconds', () => {
   for (const now of [1000, 1030]) assert.deepEqual(readAgyUsage(home, agy, now, run), [{ id: 'agy/default', calls: 0 }]);
   assert.equal(calls, 1);
 });
+
+test('agy window without a numeric remaining fraction is left out', () => {
+  const reset_time = '2027-01-03T10:12:45Z';
+  const buckets = [
+    { window: '5h', remaining_fraction: null, reset_time },
+    { window: 'weekly', reset_time },
+  ];
+  const out = JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets }] } } });
+  const [row] = readAgyUsage(tmp(), agy, 1000, () => out);
+  assert.equal(row.short, undefined);
+  assert.equal(row.long, undefined);
+});

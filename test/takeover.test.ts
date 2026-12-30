@@ -357,3 +357,46 @@ test('copySession reports the worst status of all copied files', () => {
   const { from, to, transcript } = existing('main', 'theirs');
   assert.equal(copySession(transcript, from, to).status, 'diverged');
 });
+
+const tree = (dir: string) => fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort();
+
+test('a diverged main transcript leaves the target folder untouched', () => {
+  const { from, to, transcript, target } = accountDirs();
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, 'theirs');
+  const before = tree(to);
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'diverged' });
+  assert.deepEqual(tree(to), before);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'theirs');
+});
+
+test('a diverged subagent file leaves every target file untouched', () => {
+  // The other files are stale or missing, so each would be written if checked one at a time.
+  const { from, to, transcript, target } = existing('ma', 'theirs');
+  const subagents = path.join(path.dirname(transcript), 's1', 'subagents');
+  for (const name of ['agent-0.jsonl', 'agent-2.jsonl']) fs.writeFileSync(path.join(subagents, name), 'new');
+  const before = tree(to);
+  assert.deepEqual(copySession(transcript, from, to), { path: target, status: 'diverged' });
+  assert.deepEqual(tree(to), before);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'ma');
+  assert.equal(fs.readFileSync(targetSub(to), 'utf8'), 'theirs');
+});
+
+test('after a launch, a limit without a usable timestamp does not count', () => {
+  const home = tmp();
+  for (const timestamp of [undefined, 'junk']) {
+    const s = session(home, [JSON.stringify({ ...JSON.parse(limitLine), timestamp })]);
+    const limit: Step = { ts: timestamp ?? '', event: 'limit', session: 's1' };
+    assert.equal(takeoverDue(home, [s, limit], s, undefined, now, 1), undefined);
+    assert.equal(takeoverDue(home, [s], s, undefined, now, 1), undefined);
+    assert.equal(takeoverDue(home, [s, limit], s, undefined, now)?.reason, 'limit');
+    assert.equal(takeoverDue(home, [s], s, undefined, now)?.reason, 'limit');
+  }
+});
+
+test('an injected line after the limit error does not hide it', () => {
+  const home = tmp();
+  const injected = JSON.stringify({ type: 'user', isMeta: true, message: { content: 'reminder' } });
+  const s = session(home, [limitLine, injected]);
+  assert.deepEqual(takeoverDue(home, [s], s, undefined, now), { reason: 'limit', detail: text });
+});

@@ -56,8 +56,10 @@ async function runWithTakeover(
   home: string,
   account: Account,
   env: NodeJS.ProcessEnv,
-  { pick = pickOption, now = Date.now }: Deps,
+  { pick, now = Date.now }: Deps,
 ): Promise<number> {
+  // Without a terminal the default picker shows nothing.
+  const shown = () => pick !== undefined || process.stdin.isTTY;
   let current = account;
   let args: string[] = [];
   for (;;) {
@@ -78,15 +80,15 @@ async function runWithTakeover(
     }
     const id = session.session!;
     const { transcript } = session;
-    let options = takeoverOptions(cfg, current, collectUsage(cfg, home), nowS).filter(
+    let options = takeoverOptions(cfg, current, collectUsage(cfg, home, Math.floor(nowS)), nowS).filter(
       (o) => o.kind !== 'resume' || transcript,
     );
     let chosen: Option & { account: Account };
     for (;;) {
-      const choice = await pick(`${renderMenu(current, due, options)}\nChoose`, options.length);
+      const choice = await (pick ?? pickOption)(`${renderMenu(current, due, options)}\nChoose`, options.length);
       const option = options[(choice ?? 0) - 1];
       if (!option?.account) {
-        console.log(`Nothing moved. Resume later with: relay run ${current.name}`);
+        if (shown()) console.log(`Nothing moved. Resume later with: relay run ${current.name}`);
         return code;
       }
       chosen = option as Option & { account: Account };
