@@ -223,3 +223,11 @@ test('unexpected json falls back', () => {
     assert.deepEqual(readAgyUsage(tmp(), agy, 1000, () => out), [{ id: 'agy/default', calls: 0 }]);
   }
 });
+
+test('agy failure is cached for 60 seconds', () => {
+  const home = tmp();
+  let calls = 0;
+  const run = () => (calls++, undefined);
+  for (const now of [1000, 1030]) assert.deepEqual(readAgyUsage(home, agy, now, run), [{ id: 'agy/default', calls: 0 }]);
+  assert.equal(calls, 1);
+});

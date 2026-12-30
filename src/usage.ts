@@ -116,29 +116,33 @@ function agyRows(id: string, groups: any, at: number): UsageRow[] {
 export function readAgyUsage(home: string, a: Account, now: number, run: RunAgy = defaultRunAgy): UsageRow[] {
   const id = accountId(a);
   const file = path.join(home, 'usage', `agy-${a.name}.json`);
+  const fallback = () => [{ id, calls: agyCalls(home, now) }];
   try {
     const { at, groups } = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const rows = Math.abs(now - at) < 60 ? agyRows(id, groups, at) : [];
-    if (rows.length) return rows;
+    if (Math.abs(now - at) < 60) {
+      const rows = agyRows(id, groups, at);
+      return rows.length ? rows : fallback();
+    }
   } catch {
     // No usable cache: ask agy.
   }
+  let groups: unknown = [];
+  let rows: UsageRow[] = [];
   try {
-    const groups = JSON.parse(run(a) ?? '').command.data.groups;
-    const rows = agyRows(id, groups, now);
-    if (rows.length) {
-      try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, JSON.stringify({ at: now, groups }));
-      } catch {
-        // The cache is optional.
-      }
-      return rows;
-    }
+    const found = JSON.parse(run(a) ?? '').command.data.groups;
+    rows = agyRows(id, found, now);
+    groups = found;
   } catch {
     // agy missing, failed or changed its output.
   }
-  return [{ id, calls: agyCalls(home, now) }];
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Failures are cached too (no groups), so a hanging agy is not waited on at every print.
+    fs.writeFileSync(file, JSON.stringify({ at: now, groups: rows.length ? groups : [] }));
+  } catch {
+    // The cache is optional.
+  }
+  return rows.length ? rows : fallback();
 }
 
 export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000), run: RunAgy = defaultRunAgy): UsageRow[] {
