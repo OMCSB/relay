@@ -18,6 +18,7 @@ export interface Step {
   description?: string;
   transcript?: string;
   source?: string;
+  error?: string;
 }
 
 export interface Tokens {
