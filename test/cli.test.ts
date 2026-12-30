@@ -25,7 +25,7 @@ test('account list prints seeded accounts', () => {
   const { HOME, relay } = setup();
   const out = relay('account', 'list');
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, new RegExp(`^claude/personal  ${HOME}/\\.claude$`, 'm'));
+  assert.match(out.stdout, new RegExp(`^claude/default  ${HOME}/\\.claude$`, 'm'));
   assert.match(out.stdout, /^claude\/devtech  /m);
 });
 
@@ -44,7 +44,7 @@ test('usage prints the table', () => {
   const { RELAY_HOME, write, relay } = setup();
   const resets_at = Math.floor(Date.now() / 1000) + 3600;
   const rl = { five_hour: { used_percentage: 39, resets_at } };
-  write(path.join(RELAY_HOME, 'usage', 'personal.json'), JSON.stringify({ at: resets_at - 3600, rl }));
+  write(path.join(RELAY_HOME, 'usage', 'default.json'), JSON.stringify({ at: resets_at - 3600, rl }));
   const out = relay('usage');
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, /39%/);
@@ -53,7 +53,7 @@ test('usage prints the table', () => {
 test('run prefers the claude account for an ambiguous bare name', () => {
   const { tmp, write, relay } = setup();
   write(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$1" = --flag ] && exit 7\nexit 1\n', 0o755);
-  assert.equal(relay('run', 'personal', '--', '--flag').status, 7);
+  assert.equal(relay('run', 'default', '--', '--flag').status, 7);
   assert.equal(relay('run', '--', '--flag').status, 7);
   assert.equal(relay().status, 1);
 });

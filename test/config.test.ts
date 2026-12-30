@@ -16,10 +16,10 @@ test('loadConfig seeds defaults when relay.json is missing', () => {
   const { env, home, user } = setup();
   const cfg = loadConfig(home, env);
   assert.deepEqual(cfg.accounts, [
-    { provider: 'claude', name: 'personal', dir: `${user}/.claude` },
+    { provider: 'claude', name: 'default', dir: `${user}/.claude` },
     { provider: 'claude', name: 'devtech', dir: `${user}/.claude-devtech` },
-    { provider: 'codex', name: 'personal', dir: `${user}/.codex` },
-    { provider: 'agy', name: 'personal', dir: `${user}/.gemini` },
+    { provider: 'codex', name: 'default', dir: `${user}/.codex` },
+    { provider: 'agy', name: 'default', dir: `${user}/.gemini` },
   ]);
   assert.equal(cfg.warnPercent, 90);
   assert.equal(cfg.shareProjects, false);
@@ -36,7 +36,7 @@ test('findAccount resolves bare and qualified names', () => {
   const { env, home } = setup();
   const cfg = loadConfig(home, env);
   assert.equal(findAccount(cfg, 'claude/devtech').name, 'devtech');
-  assert.throws(() => findAccount(cfg, 'personal'), /Ambiguous/);
+  assert.throws(() => findAccount(cfg, 'default'), /Ambiguous/);
   assert.throws(() => findAccount(cfg, 'nope'), /Unknown account/);
 });
 

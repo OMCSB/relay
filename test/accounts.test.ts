@@ -37,7 +37,7 @@ test('addAccount returns the claude login command', async () => {
 
 test('addAccount rejects a duplicate', async () => {
   const { env, home, cfg } = setup();
-  await assert.rejects(addAccount(cfg, home, 'codex', 'personal', yes, env), { message: 'Account exists: codex/personal' });
+  await assert.rejects(addAccount(cfg, home, 'codex', 'default', yes, env), { message: 'Account exists: codex/default' });
 });
 
 test('addAccount refuses agy', async () => {

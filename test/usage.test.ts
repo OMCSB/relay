@@ -9,13 +9,13 @@ import type { Account } from '../src/config.ts';
 import { collectUsage, readClaudeUsage, readCodexUsage, renderUsage } from '../src/usage.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
-const claude: Account = { provider: 'claude', name: 'personal', dir: '/unused' };
-const codex = (dir: string): Account => ({ provider: 'codex', name: 'personal', dir });
+const claude: Account = { provider: 'claude', name: 'default', dir: '/unused' };
+const codex = (dir: string): Account => ({ provider: 'codex', name: 'default', dir });
 
 function claudeHome(text: string): string {
   const home = tmp();
   fs.mkdirSync(path.join(home, 'usage'));
-  fs.writeFileSync(path.join(home, 'usage', 'personal.json'), text);
+  fs.writeFileSync(path.join(home, 'usage', 'default.json'), text);
   return home;
 }
 
@@ -29,19 +29,19 @@ const cache = JSON.stringify({
 
 test('reads the Claude cache', () => {
   const row = readClaudeUsage(claudeHome(cache), claude);
-  assert.equal(row.id, 'claude/personal');
+  assert.equal(row.id, 'claude/default');
   assert.equal(row.short?.pct, 39);
   assert.equal(row.long?.resetsAt, 1799067600);
   assert.equal(row.at, 1798616349);
 });
 
 test('missing Claude cache gives an empty row', () => {
-  assert.deepEqual(readClaudeUsage(tmp(), claude), { id: 'claude/personal' });
+  assert.deepEqual(readClaudeUsage(tmp(), claude), { id: 'claude/default' });
 });
 
 test('corrupt Claude cache gives an empty row', () => {
   for (const text of ['{bad', 'null', '{"at":1,"rl":null}']) {
-    assert.deepEqual(readClaudeUsage(claudeHome(text), claude), { id: 'claude/personal' });
+    assert.deepEqual(readClaudeUsage(claudeHome(text), claude), { id: 'claude/default' });
   }
 });
 
@@ -65,15 +65,15 @@ test('reads the latest valid Codex rate_limits and skips a partial last line', (
 });
 
 test('Codex dir without sessions gives an empty row', () => {
-  assert.deepEqual(readCodexUsage(codex(tmp())), { id: 'codex/personal' });
+  assert.deepEqual(readCodexUsage(codex(tmp())), { id: 'codex/default' });
 });
 
 test('collectUsage returns one row per account, agy without windows', () => {
-  const accounts: Account[] = [claude, codex(tmp()), { provider: 'agy', name: 'personal', dir: tmp() }];
+  const accounts: Account[] = [claude, codex(tmp()), { provider: 'agy', name: 'default', dir: tmp() }];
   const rows = collectUsage({ accounts, warnPercent: 90, shareProjects: false }, claudeHome(cache));
-  assert.deepEqual(rows.map((r) => r.id), ['claude/personal', 'codex/personal', 'agy/personal']);
+  assert.deepEqual(rows.map((r) => r.id), ['claude/default', 'codex/default', 'agy/default']);
   assert.equal(rows[0].short?.pct, 39);
-  assert.deepEqual(rows[2], { id: 'agy/personal' });
+  assert.deepEqual(rows[2], { id: 'agy/default' });
 });
 
 test('renders n/a, warning marks and age', () => {
@@ -81,7 +81,7 @@ test('renders n/a, warning marks and age', () => {
   const out = renderUsage(
     [
       {
-        id: 'claude/personal',
+        id: 'claude/default',
         short: { pct: 39.9, resetsAt: now + 3600 },
         long: { pct: 88, resetsAt: now + 3 * 86400 },
         at: now - 7200,
@@ -91,11 +91,11 @@ test('renders n/a, warning marks and age', () => {
     now,
     85,
   );
-  const [head, personal, devtech] = out.split('\n');
+  const [head, main, devtech] = out.split('\n');
   assert.match(head, /^Account +5h +Resets +7d +Resets +Age$/);
-  assert.match(personal, /^claude\/personal +39% +13:00 +88%! +Sat 02 Jan 12:00 +2h old$/);
+  assert.match(main, /^claude\/default +39% +13:00 +88%! +Sat 02 Jan 12:00 +2h old$/);
   assert.match(devtech, /^claude\/devtech +n\/a +n\/a +n\/a +n\/a +no data$/);
-  assert.equal(head.indexOf('5h'), personal.indexOf('39%'));
+  assert.equal(head.indexOf('5h'), main.indexOf('39%'));
 });
 
 test('age is empty when fresh and in minutes under an hour', () => {
@@ -137,5 +137,5 @@ test('skips an unusable rate_limits line and uses an earlier valid one', () => {
 });
 
 test('rollout without rate_limits gives an empty row', () => {
-  assert.deepEqual(readCodexUsage(codex(rollout('{"type":"message"}'))), { id: 'codex/personal' });
+  assert.deepEqual(readCodexUsage(codex(rollout('{"type":"message"}'))), { id: 'codex/default' });
 });

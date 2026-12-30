@@ -26,7 +26,7 @@ function setPath(t: TestContext, value: string) {
 test('canonical claude account unsets CLAUDE_CONFIG_DIR', () => {
   const { HOME, cfg } = setup();
   const base = { CLAUDE_CONFIG_DIR: '/x', HOME };
-  const env = launchEnv(cfg, findAccount(cfg, 'claude/personal'), base);
+  const env = launchEnv(cfg, findAccount(cfg, 'claude/default'), base);
   assert.equal('CLAUDE_CONFIG_DIR' in env, false);
   assert.equal(base.CLAUDE_CONFIG_DIR, '/x');
 });
@@ -38,9 +38,9 @@ test('devtech sets both dirs', () => {
   assert.equal(env.CODEX_HOME, `${HOME}/.codex-devtech`);
 });
 
-test('codex personal unsets CODEX_HOME', () => {
+test('codex default unsets CODEX_HOME', () => {
   const { HOME, cfg } = setup();
-  const env = launchEnv(cfg, findAccount(cfg, 'codex/personal'), { CODEX_HOME: '/x', HOME });
+  const env = launchEnv(cfg, findAccount(cfg, 'codex/default'), { CODEX_HOME: '/x', HOME });
   assert.equal('CODEX_HOME' in env, false);
 });
 
@@ -54,21 +54,21 @@ test('launch returns the child exit code', async (t) => {
   const { tmp, cfg } = setup();
   fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
   setPath(t, tmp);
-  assert.equal(await launch(cfg, findAccount(cfg, 'claude/personal'), []), 3);
+  assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), []), 3);
 });
 
 test('launch returns 1 when the command is missing', async (t) => {
   const { cfg } = setup();
   setPath(t, '');
   const error = t.mock.method(console, 'error', () => {});
-  assert.equal(await launch(cfg, findAccount(cfg, 'claude/personal'), []), 1);
+  assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), []), 1);
   assert.match(String(error.mock.calls[0].arguments[0]), /^relay: could not start claude: /);
 });
 
 test('canonical check ignores a trailing slash', () => {
   const { HOME, cfg } = setup();
-  const claude = { ...findAccount(cfg, 'claude/personal'), dir: `${HOME}/.claude/` };
-  const codex = { ...findAccount(cfg, 'codex/personal'), dir: `${HOME}/.codex/` };
+  const claude = { ...findAccount(cfg, 'claude/default'), dir: `${HOME}/.claude/` };
+  const codex = { ...findAccount(cfg, 'codex/default'), dir: `${HOME}/.codex/` };
   assert.equal('CLAUDE_CONFIG_DIR' in launchEnv(cfg, claude, { CLAUDE_CONFIG_DIR: '/x', HOME }), false);
   assert.equal('CODEX_HOME' in launchEnv(cfg, codex, { CODEX_HOME: '/x', HOME }), false);
 });
@@ -84,7 +84,7 @@ test('launch survives SIGINT and SIGQUIT while the child runs', async (t) => {
   fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n/bin/sleep 0.3\nexit 0\n', { mode: 0o755 });
   setPath(t, tmp);
   const before = process.listenerCount('SIGINT');
-  const done = launch(cfg, findAccount(cfg, 'claude/personal'), []);
+  const done = launch(cfg, findAccount(cfg, 'claude/default'), []);
   await delay(50);
   process.kill(process.pid, 'SIGINT');
   process.kill(process.pid, 'SIGQUIT');
@@ -100,7 +100,7 @@ test('launch forwards SIGTERM and SIGHUP to the child', async (t) => {
   setPath(t, tmp);
   for (const [signal, code] of [['SIGTERM', 5], ['SIGHUP', 6]] as const) {
     fs.rmSync(ready, { force: true });
-    const done = launch(cfg, findAccount(cfg, 'claude/personal'), [ready]);
+    const done = launch(cfg, findAccount(cfg, 'claude/default'), [ready]);
     while (!fs.existsSync(ready)) await delay(10);
     process.kill(process.pid, signal);
     assert.equal(await done, code);
@@ -110,7 +110,7 @@ test('launch forwards SIGTERM and SIGHUP to the child', async (t) => {
 test('strips an inherited CODEX_HOME for an unmapped claude account', () => {
   const { HOME, cfg } = setup();
   const base = { CODEX_HOME: '/x', HOME };
-  const env = launchEnv(cfg, findAccount(cfg, 'claude/personal'), base);
+  const env = launchEnv(cfg, findAccount(cfg, 'claude/default'), base);
   assert.equal('CODEX_HOME' in env, false);
   assert.equal(base.CODEX_HOME, '/x');
 });
@@ -118,17 +118,17 @@ test('strips an inherited CODEX_HOME for an unmapped claude account', () => {
 test('strips an inherited CLAUDE_CONFIG_DIR for codex and agy accounts', () => {
   const { HOME, cfg } = setup();
   const base = { CLAUDE_CONFIG_DIR: '/x', CODEX_HOME: '/y', HOME };
-  for (const ref of ['codex/devtech', 'agy/personal']) {
+  for (const ref of ['codex/devtech', 'agy/default']) {
     assert.equal('CLAUDE_CONFIG_DIR' in launchEnv(cfg, findAccount(cfg, ref), base), false, ref);
   }
-  assert.equal('CODEX_HOME' in launchEnv(cfg, findAccount(cfg, 'agy/personal'), base), false);
+  assert.equal('CODEX_HOME' in launchEnv(cfg, findAccount(cfg, 'agy/default'), base), false);
   assert.equal(base.CLAUDE_CONFIG_DIR, '/x');
 });
 
 test('ignores codexAccount on a non-claude account', () => {
   const { HOME, cfg } = setup();
-  const agy = { ...findAccount(cfg, 'agy/personal'), codexAccount: 'devtech' };
-  const codex = { ...findAccount(cfg, 'codex/personal'), codexAccount: 'devtech' };
+  const agy = { ...findAccount(cfg, 'agy/default'), codexAccount: 'devtech' };
+  const codex = { ...findAccount(cfg, 'codex/default'), codexAccount: 'devtech' };
   assert.equal('CODEX_HOME' in launchEnv(cfg, agy, { HOME }), false);
   assert.equal('CODEX_HOME' in launchEnv(cfg, codex, { HOME }), false);
 });
@@ -137,5 +137,5 @@ test('launch builds the child env from the env it is given', async (t) => {
   const { tmp, HOME, cfg } = setup();
   fs.writeFileSync(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$MARK" = given ] && exit 7\nexit 0\n', { mode: 0o755 });
   setPath(t, tmp);
-  assert.equal(await launch(cfg, findAccount(cfg, 'claude/personal'), [], { HOME, PATH: tmp, MARK: 'given' }), 7);
+  assert.equal(await launch(cfg, findAccount(cfg, 'claude/default'), [], { HOME, PATH: tmp, MARK: 'given' }), 7);
 });

@@ -25,10 +25,10 @@ function defaultConfig(env: NodeJS.ProcessEnv): Config {
   const dir = (name: string) => path.join(userHome(env), name);
   return {
     accounts: [
-      { provider: 'claude', name: 'personal', dir: dir('.claude') },
+      { provider: 'claude', name: 'default', dir: dir('.claude') },
       { provider: 'claude', name: 'devtech', dir: dir('.claude-devtech') },
-      { provider: 'codex', name: 'personal', dir: dir('.codex') },
-      { provider: 'agy', name: 'personal', dir: dir('.gemini') },
+      { provider: 'codex', name: 'default', dir: dir('.codex') },
+      { provider: 'agy', name: 'default', dir: dir('.gemini') },
     ],
     warnPercent: 90,
     shareProjects: false,
