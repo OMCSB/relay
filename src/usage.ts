@@ -81,13 +81,21 @@ export function readCodexUsage(a: Account): UsageRow {
   return { id };
 }
 
+// Antigravity exposes no quota, so its row counts the calls the step log recorded.
+function agyCalls(home: string, now: number): number {
+  try {
+    return readSteps(home).filter((s) => s.provider === 'agy' && Date.parse(s.ts) / 1000 >= now - 86400).length;
+  } catch {
+    return 0; // An unreadable log must not break the table.
+  }
+}
+
 export function collectUsage(cfg: Config, home: string, now = Math.floor(Date.now() / 1000)): UsageRow[] {
-  // Antigravity exposes no quota, so its row counts the calls the step log recorded.
-  const agyCalls = readSteps(home).filter((s) => s.provider === 'agy' && Date.parse(s.ts) / 1000 >= now - 86400).length;
+  const calls = agyCalls(home, now);
   return cfg.accounts.map((a) => {
     if (a.provider === 'claude') return readClaudeUsage(home, a);
     if (a.provider === 'codex') return readCodexUsage(a);
-    return a.provider === 'agy' ? { id: accountId(a), calls: agyCalls } : { id: accountId(a) };
+    return a.provider === 'agy' ? { id: accountId(a), calls } : { id: accountId(a) };
   });
 }
 

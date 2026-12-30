@@ -128,6 +128,13 @@ test('renders an expired window as 0% and reset', () => {
   }
 });
 
+test('unreadable log counts zero calls', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'log', 'steps.jsonl'), { recursive: true });
+  const rows = collectUsage({ accounts: [{ provider: 'agy', name: 'default', dir: tmp() }], warnPercent: 90, shareProjects: false }, home);
+  assert.equal(rows[0].calls, 0);
+});
+
 test('renders agy calls', () => {
   const line = renderUsage([{ id: 'agy/default', calls: 2 }], 100000, 90).split('\n')[1];
   assert.match(line, /^agy\/default +n\/a +n\/a +n\/a +n\/a +2 calls\/24h$/);
