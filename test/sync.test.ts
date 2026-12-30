@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig } from '../src/config.ts';
+import type { Config } from '../src/config.ts';
 import type { Ask } from '../src/links.ts';
 import { syncAll } from '../src/sync.ts';
 
@@ -20,7 +20,17 @@ function setup() {
   fs.writeFileSync(user('.claude/settings.json'), '{}\n');
   const home = env.RELAY_HOME;
   const master = path.join(home, 'global', 'AGENTS.md');
-  return { env, home, user, master, cfg: loadConfig(home, env) };
+  const cfg: Config = {
+    accounts: [
+      { provider: 'claude', name: 'default', dir: user('.claude') },
+      { provider: 'claude', name: 'devtech', dir: user('.claude-devtech') },
+      { provider: 'codex', name: 'default', dir: user('.codex') },
+      { provider: 'agy', name: 'default', dir: user('.gemini') },
+    ],
+    warnPercent: 90,
+    shareProjects: false,
+  };
+  return { env, home, user, master, cfg };
 }
 
 test('seeds the master from ~/.claude/AGENTS.md and links every target', async () => {

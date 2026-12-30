@@ -4,13 +4,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { findAccount, loadConfig, type Config } from '../src/config.ts';
+import { findAccount, type Config } from '../src/config.ts';
 import { launch, launchEnv } from '../src/launch.ts';
 
 function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
   const HOME = path.join(tmp, 'home');
-  const cfg: Config = loadConfig(path.join(tmp, 'relay'), { HOME });
+  const cfg: Config = {
+    accounts: [
+      { provider: 'claude', name: 'default', dir: `${HOME}/.claude` },
+      { provider: 'claude', name: 'devtech', dir: `${HOME}/.claude-devtech` },
+      { provider: 'codex', name: 'default', dir: `${HOME}/.codex` },
+      { provider: 'agy', name: 'default', dir: `${HOME}/.gemini` },
+    ],
+    warnPercent: 90,
+    shareProjects: false,
+  };
   cfg.accounts.push({ provider: 'codex', name: 'devtech', dir: `${HOME}/.codex-devtech` });
   findAccount(cfg, 'claude/devtech').codexAccount = 'devtech';
   return { tmp, HOME, cfg };

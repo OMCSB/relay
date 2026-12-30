@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { userHome } from './paths.ts';
 
 export type Provider = 'claude' | 'codex' | 'agy';
 
@@ -21,28 +20,14 @@ export function accountId(a: Account): string {
   return `${a.provider}/${a.name}`;
 }
 
-function defaultConfig(env: NodeJS.ProcessEnv): Config {
-  const dir = (name: string) => path.join(userHome(env), name);
-  return {
-    accounts: [
-      { provider: 'claude', name: 'default', dir: dir('.claude') },
-      { provider: 'claude', name: 'devtech', dir: dir('.claude-devtech') },
-      { provider: 'codex', name: 'default', dir: dir('.codex') },
-      { provider: 'agy', name: 'default', dir: dir('.gemini') },
-    ],
-    warnPercent: 90,
-    shareProjects: false,
-  };
-}
-
-export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(home: string): Config {
   const file = path.join(home, 'relay.json');
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (err) {
-    // Only a missing file seeds defaults; anything else must not look like "no accounts yet".
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultConfig(env);
+    // Only a missing file means "no accounts yet"; any other read error must surface.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { accounts: [], warnPercent: 90, shareProjects: false };
     throw err;
   }
   let parsed: any;

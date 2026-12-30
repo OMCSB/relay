@@ -18,11 +18,40 @@ function setup() {
   // PATH holds only the temp dir, so a real CLI can never be launched.
   const relay = (...args: string[]) =>
     spawnSync(process.execPath, [cli, ...args], { env: { HOME, RELAY_HOME, PATH: tmp }, encoding: 'utf8' });
-  return { tmp, HOME, RELAY_HOME, write, relay };
+  const seed = (...ids: string[]) => {
+    const dirs: Record<string, string> = { 'claude/default': '.claude', 'codex/default': '.codex' };
+    const accounts = ids.map((id) => {
+      const [provider, name] = id.split('/');
+      return { provider, name, dir: path.join(HOME, dirs[id] ?? `.${provider}-${name}`) };
+    });
+    write(path.join(RELAY_HOME, 'relay.json'), JSON.stringify({ accounts, warnPercent: 90, shareProjects: false }));
+  };
+  return { tmp, HOME, RELAY_HOME, write, relay, seed };
 }
 
-test('account list prints seeded accounts', () => {
-  const { HOME, relay } = setup();
+test('empty config prints the add hint', () => {
+  const { RELAY_HOME, relay } = setup();
+  for (const args of [[], ['run'], ['account', 'list'], ['usage'], ['usage', '--watch'], ['sync']]) {
+    const out = relay(...args);
+    assert.equal(out.status, 1, args.join(' '));
+    assert.equal(out.stderr, 'No accounts yet. Add one with: relay account add claude default\n', args.join(' '));
+  }
+  assert.equal(fs.existsSync(RELAY_HOME), false);
+});
+
+test('run without claude/default prints its hint', () => {
+  const { relay, seed } = setup();
+  seed('claude/devtech', 'codex/default');
+  for (const args of [[], ['run'], ['run', '--', '--flag']]) {
+    const out = relay(...args);
+    assert.equal(out.status, 1, args.join(' '));
+    assert.equal(out.stderr, 'No claude/default account. Add it with: relay account add claude default\n', args.join(' '));
+  }
+});
+
+test('account list prints the accounts', () => {
+  const { HOME, relay, seed } = setup();
+  seed('claude/default', 'claude/devtech');
   const out = relay('account', 'list');
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, new RegExp(`^claude/default  ${HOME}/\\.claude$`, 'm'));
@@ -30,7 +59,8 @@ test('account list prints seeded accounts', () => {
 });
 
 test('sync without a terminal skips conflicts and exits 0', () => {
-  const { HOME, write, relay } = setup();
+  const { HOME, write, relay, seed } = setup();
+  seed('claude/default', 'codex/default');
   write(path.join(HOME, '.claude', 'AGENTS.md'), 'rules\n');
   write(path.join(HOME, '.codex', 'AGENTS.md'), 'other\n');
   const out = relay('sync');
@@ -41,7 +71,8 @@ test('sync without a terminal skips conflicts and exits 0', () => {
 });
 
 test('usage prints the table', () => {
-  const { RELAY_HOME, write, relay } = setup();
+  const { RELAY_HOME, write, relay, seed } = setup();
+  seed('claude/default');
   const resets_at = Math.floor(Date.now() / 1000) + 3600;
   const rl = { five_hour: { used_percentage: 39, resets_at } };
   write(path.join(RELAY_HOME, 'usage', 'default.json'), JSON.stringify({ at: resets_at - 3600, rl }));
@@ -51,7 +82,8 @@ test('usage prints the table', () => {
 });
 
 test('run prefers the claude account for an ambiguous bare name', () => {
-  const { tmp, write, relay } = setup();
+  const { tmp, write, relay, seed } = setup();
+  seed('claude/default', 'codex/default');
   write(path.join(tmp, 'claude'), '#!/bin/sh\n[ "$1" = --flag ] && exit 7\nexit 1\n', 0o755);
   assert.equal(relay('run', 'default', '--', '--flag').status, 7);
   assert.equal(relay('run', '--', '--flag').status, 7);
@@ -59,7 +91,8 @@ test('run prefers the claude account for an ambiguous bare name', () => {
 });
 
 test('module errors exit 1', () => {
-  const { relay } = setup();
+  const { relay, seed } = setup();
+  seed('claude/default');
   const out = relay('run', 'nope');
   assert.equal(out.status, 1);
   assert.equal(out.stderr, 'relay: Unknown account: nope\n');
