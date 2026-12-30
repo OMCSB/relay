@@ -1,5 +1,5 @@
 // Claude Code hook: appends one line per step to the relay log. Self-contained: the installed
-// plugin has no src/. It must never fail or print, and never copy tool input, output or errors.
+// plugin has no src/. It must never fail or print, and never copy tool input, output or error text.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,7 @@ const EVENTS = new Map([
   ['PostToolUseFailure', 'tool'],
   ['SubagentStart', 'subagent-start'],
   ['SubagentStop', 'subagent-stop'],
+  ['StopFailure', 'limit'],
 ]);
 
 /** @param {Env} env */
@@ -53,6 +54,8 @@ export function buildEntry(input, env, now) {
   if (event === 'session') {
     Object.assign(entry, { source: input.source, transcript: input.transcript_path, cwd: input.cwd });
   }
+  // Only the error category; error_details and the last message can carry content.
+  if (event === 'limit' && typeof input.error === 'string') entry.error = input.error;
   if (event === 'tool') {
     const failed = input.is_interrupt ? 'interrupted' : 'error';
     Object.assign(entry, {

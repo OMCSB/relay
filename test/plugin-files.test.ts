@@ -5,7 +5,7 @@ import fs from 'node:fs';
 const root = new URL('..', import.meta.url);
 const read = (rel: string) => JSON.parse(fs.readFileSync(new URL(rel, root), 'utf8'));
 
-const EVENTS = ['SessionStart', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop'];
+const EVENTS = ['SessionStart', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop', 'StopFailure'];
 
 test('plugin files parse and agree', () => {
   const plugin = read('plugin/.claude-plugin/plugin.json');
@@ -32,5 +32,15 @@ test('every hook is async, short and points at the logger', () => {
     assert.ok(handler.timeout <= 5, `${event} timeout`);
     assert.match(handler.command, /hooks\/log-step\.mjs/);
     assert.ok(fs.existsSync(new URL('plugin/hooks/log-step.mjs', root)));
+  }
+});
+
+test('handover skill names the target path and every section', () => {
+  const skill = fs.readFileSync(new URL('plugin/skills/handover/SKILL.md', root), 'utf8');
+  assert.match(skill, /^---\nname: handover\n/);
+  assert.ok(skill.includes('${CLAUDE_SESSION_ID}'));
+  assert.ok(skill.includes('handovers/'));
+  for (const heading of ['Goal', 'Plan', 'Done', 'Next', 'Key files', 'Open questions']) {
+    assert.match(skill, new RegExp(`^## ${heading}$`, 'm'));
   }
 });

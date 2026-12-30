@@ -88,6 +88,19 @@ test('subagent events carry only common fields', () => {
   }
 });
 
+test('StopFailure becomes a limit entry without details', () => {
+  const e = entry({
+    hook_event_name: 'StopFailure',
+    session_id: 's1',
+    error: 'rate_limit',
+    error_details: 'SECRET',
+    last_assistant_message: 'SECRET',
+  });
+  assert.equal(e.event, 'limit');
+  assert.equal(e.error, 'rate_limit');
+  assert.ok(!JSON.stringify(e).includes('SECRET'));
+});
+
 test('providerFor detects agy-bridge and codex', () => {
   assert.equal(providerFor({ tool_name: 'mcp__agy-bridge__delegate' }), 'agy');
   assert.equal(providerFor({ tool_name: 'Agent', tool_input: { subagent_type: 'codex:codex-rescue' } }), 'codex');
