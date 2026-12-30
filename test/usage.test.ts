@@ -105,3 +105,18 @@ test('age is empty when fresh and in minutes under an hour', () => {
   assert.match(line(3599), /59m old$/);
   assert.match(line(3600), /1h old$/);
 });
+
+test('renders an expired window as 0% and reset', () => {
+  const now = 100000;
+  for (const resetsAt of [now - 60, now]) {
+    const line = renderUsage([{ id: 'x', short: { pct: 95, resetsAt }, at: now }], now, 90).split('\n')[1];
+    assert.match(line, /^x +0% +reset +n\/a +n\/a$/);
+  }
+});
+
+test('ignores a non-numeric at', () => {
+  const home = claudeHome('{"at":"soon","rl":{"five_hour":{"used_percentage":1,"resets_at":9999999999}}}');
+  const out = renderUsage([readClaudeUsage(home, claude)], 100000, 90);
+  assert.match(out, /no data$/);
+  assert.doesNotMatch(out, /NaN/);
+});

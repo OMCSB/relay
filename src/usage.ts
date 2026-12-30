@@ -24,7 +24,7 @@ export function readClaudeUsage(home: string, a: Account): UsageRow {
     const { at, rl } = JSON.parse(fs.readFileSync(path.join(home, 'usage', `${a.name}.json`), 'utf8'));
     const short = toWindow(rl.five_hour?.used_percentage, rl.five_hour?.resets_at);
     const long = toWindow(rl.seven_day?.used_percentage, rl.seven_day?.resets_at);
-    return short || long ? { id, short, long, at } : { id };
+    return short || long ? { id, short, long, at: typeof at === 'number' ? at : undefined } : { id };
   } catch {
     return { id };
   }
@@ -102,8 +102,12 @@ function formatAge(at: number | undefined, now: number): string {
 }
 
 export function renderUsage(rows: UsageRow[], now: number, warnPercent: number): string {
-  const cells = (w?: Window) =>
-    w ? [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, formatReset(w.resetsAt, now)] : ['n/a', 'n/a'];
+  const cells = (w?: Window) => {
+    if (!w) return ['n/a', 'n/a'];
+    // Past its reset the recorded percent no longer applies.
+    if (w.resetsAt <= now) return ['0%', 'reset'];
+    return [`${Math.floor(w.pct)}%${w.pct >= warnPercent ? '!' : ''}`, formatReset(w.resetsAt, now)];
+  };
   const table = [
     ['Account', '5h', 'Resets', '7d', 'Resets', 'Age'],
     ...rows.map((r) => [r.id, ...cells(r.short), ...cells(r.long), formatAge(r.at, now)]),
