@@ -46,14 +46,14 @@ export async function launch(cfg: Config, a: Account, args: string[], base: Node
   });
 }
 
-// The prompt is always the last argument.
+// The prompt is always the last argument, after `--` so a leading dash cannot be read as an option.
 export function execArgs(role: Role, prompt: string): string[] {
   const { model, effort, tools, readOnly } = role;
   if (role.provider === 'codex') {
-    return ['exec', '--skip-git-repo-check', '-m', model, ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []), '-s', readOnly ? 'read-only' : 'workspace-write', prompt];
+    return ['exec', '--skip-git-repo-check', '-m', model, ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []), '-s', readOnly ? 'read-only' : 'workspace-write', '--', prompt];
   }
   if (role.provider === 'agy') {
-    return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--mode', readOnly ? 'plan' : 'accept-edits', prompt];
+    return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), '--mode', readOnly ? 'plan' : 'accept-edits', '--', prompt];
   }
-  return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), ...(tools ? ['--allowedTools', tools.join(',')] : []), ...(readOnly ? ['--permission-mode', 'plan'] : []), prompt];
+  return ['-p', '--model', model, ...(effort ? ['--effort', effort] : []), ...(tools?.length ? ['--allowedTools', tools.join(',')] : []), ...(readOnly ? ['--permission-mode', 'plan'] : []), '--', prompt];
 }
