@@ -551,3 +551,13 @@ test('run --resume refuses passthrough args and dash-leading session ids', async
   await s.run([], ['run', 'devtech', '--resume']);
   assert.ok(!s.calls().some((c) => c.argv.includes('--evil')));
 });
+
+test('chat rejects non-claude accounts', async (t) => {
+  const s = setup();
+  s.seed('claude/default', 'codex/default');
+  const errs: string[] = [];
+  t.mock.method(console, 'error', (msg: string) => errs.push(msg));
+  const code = await main(['chat', 'codex/default'], { HOME: s.HOME, RELAY_HOME: s.RELAY_HOME, PATH: s.tmp });
+  assert.equal(code, 1);
+  assert.deepEqual(errs, ['relay: chat supports claude accounts only for now']);
+});
